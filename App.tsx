@@ -1,0 +1,684 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import ExchangeRate from './components/ExchangeRate';
+import Inventory from './components/Inventory';
+import SalesSystem from './components/SalesSystem';
+import Reports from './components/Reports';
+import Credits from './components/Credits';
+import AIAssistant from './components/AIAssistant';
+import { Product, Sale } from './types';
+import { supabaseService } from './services/supabaseService';
+
+export interface SyncStatus {
+  connected: boolean;
+  sheetsConfigured: boolean; // Maps to Supabase configured (tables created and credential set)
+  missingSheets: string[]; // Maps to missing tables in Supabase
+  loading: boolean;
+  error?: string;
+  dbType: 'Supabase' | 'None';
+}
+import { 
+  LayoutDashboard, 
+  ShoppingCart, 
+  Package, 
+  BrainCircuit, 
+  Calculator, 
+  Cloud, 
+  CheckCircle, 
+  AlertCircle, 
+  Loader2, 
+  X, 
+  Copy, 
+  ExternalLink,
+  RefreshCw,
+  User
+} from 'lucide-react';
+
+const App: React.FC = () => {
+  // --- Persistent State ---
+  const [rate, setRate] = useState<number>(() => {
+    const saved = localStorage.getItem('venstore_rate');
+    return saved ? parseFloat(saved) : 36.5; // Default fallback
+  });
+
+  const [inventory, setInventory] = useState<Product[]>(() => {
+    const saved = localStorage.getItem('venstore_inventory');
+    return saved ? JSON.parse(saved) : [];
+  });
+
+  const [sales, setSales] = useState<Sale[]>(() => {
+    const saved = localStorage.getItem('venstore_sales');
+    if (!saved) return [];
+    try {
+      const parsed: Sale[] = JSON.parse(saved);
+      const oneYearAgo = Date.now() - 365 * 24 * 60 * 60 * 1000;
+      return parsed.filter(s => s.timestamp >= oneYearAgo);
+    } catch {
+      return [];
+    }
+  });
+
+  const [activeTab, setActiveTab] = useState<'RATE' | 'INVENTORY' | 'SALES' | 'CREDITS' | 'REPORTS' | 'AI'>('SALES');
+
+  const [criticalThreshold, setCriticalThreshold] = useState<number>(() => {
+    const saved = localStorage.getItem('venstore_critical_threshold');
+    return saved ? parseInt(saved, 10) : 5; // Default fallback
+  });
+
+  const criticalProducts = useMemo(() => {
+    return inventory.filter(p => p.stock <= criticalThreshold);
+  }, [inventory, criticalThreshold]);
+
+  // --- Database Sync States (Supabase Only) ---
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>({
+    connected: false,
+    sheetsConfigured: false,
+    missingSheets: [],
+    loading: true,
+    dbType: 'None'
+  });
+  const [showSyncModal, setShowSyncModal] = useState(false);
+  const [backgroundSyncing, setBackgroundSyncing] = useState(false);
+
+  // States for manual config inputs in the modal
+  const [dbConfigUrl, setDbConfigUrl] = useState(() => supabaseService.getCredentials().url);
+  const [dbConfigKey, setDbConfigKey] = useState(() => supabaseService.getCredentials().anonKey);
+  const [saveSuccess, setSaveSuccess] = useState(false);
+
+  const [rlsErrorState, setRlsErrorState] = useState<{ tableName: string; errorMsg: string } | null>(null);
+
+  useEffect(() => {
+    supabaseService.setRlsErrorListener((tableName, errorMsg) => {
+      setRlsErrorState({ tableName, errorMsg });
+    });
+  }, []);
+
+  const handleDbSaveAndConnect = () => {
+    setRlsErrorState(null);
+    supabaseService.updateCredentials(dbConfigUrl, dbConfigKey);
+    setSaveSuccess(true);
+    syncWithDatabase();
+  };
+
+  // --- Effects for Local Persistence (Fallback/Cache) ---
+  useEffect(() => {
+    localStorage.setItem('venstore_rate', rate.toString());
+  }, [rate]);
+
+  useEffect(() => {
+    localStorage.setItem('venstore_inventory', JSON.stringify(inventory));
+  }, [inventory]);
+
+  useEffect(() => {
+    localStorage.setItem('venstore_sales', JSON.stringify(sales));
+  }, [sales]);
+
+  useEffect(() => {
+    localStorage.setItem('venstore_critical_threshold', criticalThreshold.toString());
+  }, [criticalThreshold]);
+
+  // --- Initialize Sync on Startup ---
+  const syncWithDatabase = async () => {
+    setRlsErrorState(null);
+    setSyncStatus(prev => ({ ...prev, loading: true, error: undefined }));
+    try {
+      if (supabaseService.isEnabled()) {
+        const conn = await supabaseService.checkConnection();
+        if (conn.success) {
+          const dbRate = await supabaseService.fetchExchangeRate(rate);
+          const dbInventory = await supabaseService.fetchInventory();
+          const dbSales = await supabaseService.fetchSales();
+          const dbThreshold = await supabaseService.fetchCriticalThreshold(criticalThreshold);
+
+          setRate(dbRate);
+          setInventory(dbInventory);
+          setSales(dbSales);
+          setCriticalThreshold(dbThreshold);
+          
+          setSyncStatus({
+            connected: true,
+            sheetsConfigured: true,
+            missingSheets: [],
+            loading: false,
+            dbType: 'Supabase'
+          });
+        } else {
+          setSyncStatus({
+            connected: true,
+            sheetsConfigured: false,
+            missingSheets: conn.missingTables,
+            loading: false,
+            error: conn.error || 'Tablas requeridas incompletas en Supabase',
+            dbType: 'Supabase'
+          });
+        }
+      } else {
+        setSyncStatus({
+          connected: false,
+          sheetsConfigured: false,
+          missingSheets: ['config', 'products', 'sales'],
+          loading: false,
+          error: 'Credenciales de Supabase no configuradas o incompletas.',
+          dbType: 'Supabase'
+        });
+      }
+    } catch (err: any) {
+      setSyncStatus({
+        connected: false,
+        sheetsConfigured: false,
+        missingSheets: [],
+        loading: false,
+        error: err?.message || 'Fallo de conexión a la base de datos',
+        dbType: 'Supabase'
+      });
+    }
+  };
+
+  useEffect(() => {
+    syncWithDatabase();
+  }, []);
+
+  // --- Mutation Handlers with Real-Time Dynamic BG Syncing ---
+
+  const handleAddProduct = async (product: Product) => {
+    // 1. Pessimistic state update in React UI for absolute immediate usability
+    setInventory(prev => [...prev, product]);
+
+    // 2. Background Sync
+    if (syncStatus.sheetsConfigured) {
+      setBackgroundSyncing(true);
+      const ok = await supabaseService.saveProduct(product, true);
+      setBackgroundSyncing(false);
+      if (!ok) console.warn('Sync failed for product creation');
+    }
+  };
+
+  const handleUpdateProduct = async (product: Product) => {
+    setInventory(prev => prev.map(p => p.id === product.id ? product : p));
+
+    if (syncStatus.sheetsConfigured) {
+      setBackgroundSyncing(true);
+      const ok = await supabaseService.saveProduct(product, false);
+      setBackgroundSyncing(false);
+      if (!ok) console.warn('Sync failed for product update');
+    }
+  };
+
+  const handleDeleteProduct = async (id: string) => {
+    setInventory(prev => prev.filter(p => p.id !== id));
+
+    if (syncStatus.sheetsConfigured) {
+      setBackgroundSyncing(true);
+      const ok = await supabaseService.deleteProduct(id);
+      setBackgroundSyncing(false);
+      if (!ok) console.warn('Sync failed for product deletion');
+    }
+  };
+
+  const handleUpdateRate = async (newRate: number) => {
+    setRate(newRate);
+
+    if (syncStatus.sheetsConfigured) {
+      setBackgroundSyncing(true);
+      const ok = await supabaseService.saveExchangeRate(newRate);
+      setBackgroundSyncing(false);
+      if (!ok) console.warn('Sync failed for exchange rate update');
+    }
+  };
+
+  const handleUpdateCriticalThreshold = async (newThreshold: number) => {
+    setCriticalThreshold(newThreshold);
+
+    if (syncStatus.sheetsConfigured) {
+      setBackgroundSyncing(true);
+      const ok = await supabaseService.saveCriticalThreshold(newThreshold);
+      setBackgroundSyncing(false);
+      if (!ok) console.warn('Sync failed for critical threshold update');
+    }
+  };
+
+  const handleProcessSale = async (saleOrSales: Sale | Sale[], updatedInventory: Product[]) => {
+    const salesList = Array.isArray(saleOrSales) ? saleOrSales : [saleOrSales];
+    const oneYearAgo = Date.now() - 365 * 24 * 60 * 60 * 1000;
+    setSales(prev => [...prev.filter(s => s.timestamp >= oneYearAgo), ...salesList]);
+    setInventory(updatedInventory);
+
+    if (syncStatus.sheetsConfigured) {
+      setBackgroundSyncing(true);
+      let overallOk = true;
+      for (const sale of salesList) {
+        const ok = await supabaseService.saveSale(sale, updatedInventory);
+        if (!ok) overallOk = false;
+      }
+      setBackgroundSyncing(false);
+      if (!overallOk) console.warn('Sync failed for one or more sales in list');
+    }
+  };
+
+  // --- Direct Column Header Copier Helper ---
+  const copyToClipboard = (text: string) => {
+    navigator.clipboard.writeText(text);
+    alert('¡Copiado al portapapeles! Listo para pegar en el editor SQL de Supabase.');
+  };
+
+  const NavButton = ({ id, label, icon: Icon, active, badge }: { id: string, label: string, icon: any, active: boolean, badge?: React.ReactNode }) => (
+    <button
+      onClick={() => setActiveTab(id as any)}
+      className={`px-4 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-2 border select-none relative ${
+        active 
+          ? 'bg-indigo-950 text-white border-indigo-950 shadow-md' 
+          : 'bg-white text-indigo-950 hover:bg-violet-50/50 border-violet-100/85'
+      }`}
+    >
+      <Icon className="w-4 h-4 text-violet-600" />
+      <span>{label}</span>
+      {badge}
+    </button>
+  );
+
+  return (
+    <div className="min-h-screen bg-violet-50/30 text-indigo-950 font-sans">
+      <div className="max-w-7xl mx-auto px-4 py-6">
+        
+        {/* Header Section */}
+        <header className="mb-6 flex flex-col md:flex-row justify-between items-center bg-white p-6 rounded-2xl border border-violet-100/70 shadow-sm gap-4">
+          <div className="text-center md:text-left">
+            <h1 className="text-3xl font-black text-indigo-950 tracking-tight">
+              MINI MARKET BRICAR
+            </h1>
+            <p className="text-slate-500 text-sm mt-1">
+               Sistema de Gestión de Inventario y Ventas (Sincronizado con Supabase)
+            </p>
+          </div>
+
+          {/* Sync Status Button Widget */}
+          <div className="flex items-center gap-2">
+            {syncStatus.loading ? (
+              <div className="flex items-center gap-2 bg-blue-50 text-blue-700 px-3 py-1.5 rounded-full text-xs font-semibold border border-blue-100">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Conectando bdd...
+              </div>
+            ) : syncStatus.sheetsConfigured ? (
+              <button 
+                onClick={() => syncWithDatabase()}
+                className="flex items-center gap-2 bg-emerald-50 text-emerald-700 px-3 py-1.5 rounded-full text-xs font-semibold border border-emerald-100 hover:bg-emerald-100 transition-colors"
+                title="Supabase Sincronizado. Clic para forzar recarga."
+              >
+                <CheckCircle className="w-4 h-4 text-emerald-500" />
+                Supabase Activo
+                {backgroundSyncing && <RefreshCw className="w-3 h-3 animate-spin text-emerald-600" />}
+              </button>
+            ) : (
+              <button
+                onClick={() => setShowSyncModal(true)}
+                className="flex items-center gap-2 bg-amber-50 text-amber-700 px-3 py-1.5 rounded-full text-xs font-semibold border border-amber-100 hover:bg-amber-100 transition-colors"
+              >
+                <AlertCircle className="w-4 h-4 text-amber-500" />
+                Configurar Supabase
+              </button>
+            )}
+
+            {!syncStatus.loading && !syncStatus.connected && (
+              <button
+                onClick={() => syncWithDatabase()}
+                className="flex items-center gap-2 bg-rose-50 text-rose-700 px-3 py-1.5 rounded-full text-xs font-semibold border border-rose-100 hover:bg-rose-100 transition-colors animate-pulse"
+                title="No se pudo establecer conexión. Haga clic para intentar de nuevo."
+              >
+                <Cloud className="w-4 h-4" />
+                Modo Local (Reconectar)
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Sync Prompt Banner when tabs are missing */}
+        {!syncStatus.loading && syncStatus.connected && !syncStatus.sheetsConfigured && (
+          <div className="mb-6 bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-col md:flex-row justify-between items-center gap-3">
+            <div className="flex items-center gap-3">
+              <AlertCircle className="w-6 h-6 text-amber-600 shrink-0" />
+              <div>
+                <h4 className="font-bold text-amber-900 text-sm">
+                  Falta Configurar Tablas en Supabase
+                </h4>
+                <p className="text-amber-700 text-xs mt-0.5">
+                  Conectado correctamente a Supabase, pero tu base de datos necesita las tablas: 
+                  <span className="font-semibold text-amber-950"> {syncStatus.missingSheets.join(', ')}</span> con la estructura requerida.
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => setShowSyncModal(true)}
+              className="bg-amber-600 text-white hover:bg-amber-700 transition-colors px-4 py-2 rounded-lg text-xs font-bold shrink-0 shadow-sm"
+            >
+              Ver Instrucciones de Configuración
+            </button>
+          </div>
+        )}
+
+        {/* RLS Violation Warning Banner */}
+        {rlsErrorState && (
+          <div className="mb-6 bg-rose-50 border border-rose-200 rounded-xl p-5 shadow-sm transition-all duration-300">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+              <div className="flex items-start gap-3 col-span-2">
+                <div className="bg-rose-100 p-2 rounded-lg text-rose-700 shrink-0">
+                  <AlertCircle className="w-6 h-6" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-rose-950 text-base flex items-center gap-2">
+                    ⚠️ Error de Seguridad de Supabase (Políticas RLS Activas)
+                  </h4>
+                  <p className="text-rose-700 text-xs mt-1 leading-relaxed max-w-3xl">
+                    Tu base de datos de Supabase rechazó la escritura en la tabla <strong className="text-rose-900">"{rlsErrorState.tableName}"</strong> debido a que tiene <strong>Row Level Security (RLS)</strong> activado pero carece de políticas de acceso público o anónimo. Conéctate a tu panel de Supabase y arregla este problema ejecutando el script de corrección.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2.5 shrink-0 w-full md:w-auto">
+                <button
+                  onClick={() => {
+                    copyToClipboard(`-- Ejecuta esto en el SQL Editor de Supabase para arreglar el error RLS
+ALTER TABLE config DISABLE ROW LEVEL SECURITY;
+ALTER TABLE products DISABLE ROW LEVEL SECURITY;
+ALTER TABLE sales DISABLE ROW LEVEL SECURITY;
+
+-- OPTATIVO: Si prefieres políticas explícitas en vez de desactivar RLS:
+-- DROP POLICY IF EXISTS "Permitir todo a anon en config" ON config;
+-- CREATE POLICY "Permitir todo a anon en config" ON config FOR ALL TO anon USING (true) WITH CHECK (true);
+-- DROP POLICY IF EXISTS "Permitir todo a anon en products" ON products;
+-- CREATE POLICY "Permitir todo a anon en products" ON products FOR ALL TO anon USING (true) WITH CHECK (true);
+-- DROP POLICY IF EXISTS "Permitir todo a anon en sales" ON sales;
+-- CREATE POLICY "Permitir todo a anon en sales" ON sales FOR ALL TO anon USING (true) WITH CHECK (true);`);
+                  }}
+                  className="w-full md:w-auto bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs px-4 py-2.5 rounded-lg transition-colors shadow-sm flex items-center justify-center gap-1.5"
+                >
+                  <Copy className="w-4 h-4" /> Copiar SQL de Solución
+                </button>
+                <button
+                  onClick={() => setRlsErrorState(null)}
+                  className="w-full md:w-auto bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs px-3 py-2.5 rounded-lg transition-colors flex items-center justify-center"
+                >
+                  Ocultar Error
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Navigation Bar */}
+        <div className="flex flex-wrap justify-center gap-3 mb-8">
+            <NavButton id="RATE" label="Calculadora Tasa" icon={Calculator} active={activeTab === 'RATE'} />
+            <NavButton 
+              id="INVENTORY" 
+              label="Inventario" 
+              icon={Package} 
+              active={activeTab === 'INVENTORY'} 
+              badge={criticalProducts.length > 0 ? (
+                <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full font-black animate-pulse">
+                  {criticalProducts.length}
+                </span>
+              ) : undefined}
+            />
+            <NavButton id="SALES" label="Ventas" icon={ShoppingCart} active={activeTab === 'SALES'} />
+            <NavButton id="CREDITS" label="Créditos" icon={User} active={activeTab === 'CREDITS'} />
+            <NavButton id="REPORTS" label="Reportes" icon={LayoutDashboard} active={activeTab === 'REPORTS'} />
+            <NavButton id="AI" label="Asistente IA" icon={BrainCircuit} active={activeTab === 'AI'} />
+        </div>
+
+        {/* Dynamic Content */}
+        <div className="animate-fade-in-up">
+            {activeTab === 'RATE' && (
+                <ExchangeRate rate={rate} onUpdateRate={handleUpdateRate} />
+            )}
+
+            {activeTab === 'INVENTORY' && (
+                <Inventory 
+                  inventory={inventory} 
+                  onAddProduct={handleAddProduct}
+                  onUpdateProduct={handleUpdateProduct}
+                  onDeleteProduct={handleDeleteProduct}
+                  rate={rate} 
+                  criticalThreshold={criticalThreshold}
+                  onUpdateCriticalThreshold={handleUpdateCriticalThreshold}
+                />
+            )}
+
+            {activeTab === 'SALES' && (
+                <SalesSystem inventory={inventory} rate={rate} onProcessSale={handleProcessSale} />
+              )}
+
+            {activeTab === 'CREDITS' && (
+                <Credits sales={sales} rate={rate} onProcessSale={handleProcessSale} inventory={inventory} />
+            )}
+
+            {activeTab === 'REPORTS' && (
+                <Reports 
+                  sales={sales} 
+                  onRefreshData={syncWithDatabase} 
+                  criticalThreshold={criticalThreshold}
+                  inventory={inventory}
+                  onGoToInventory={() => setActiveTab('INVENTORY')}
+                />
+            )}
+
+            {activeTab === 'AI' && (
+                <AIAssistant storeData={{ exchangeRate: rate, inventory, sales }} />
+            )}
+        </div>
+      </div>
+           {/* --- Sync Instructions Modal (Modal / Popup de Configuración) --- */}
+      {showSyncModal && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl flex flex-col p-6 animate-fade-in animate-scale">
+            
+            {/* Modal Header */}
+            <div className="flex justify-between items-center mb-4 pb-3 border-b border-slate-100 font-sans">
+              <div className="flex items-center gap-2">
+                <Cloud className="w-6 h-6 text-indigo-600" />
+                <h3 className="text-xl font-bold text-slate-900">
+                  Configuración de Base de Datos Supabase
+                </h3>
+              </div>
+              <button 
+                onClick={() => setShowSyncModal(false)}
+                className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Content - Supabase-only */}
+            <div className="flex-1 space-y-4 text-slate-600 text-sm leading-relaxed overflow-y-auto font-sans">
+              {/* Form to enter/override credentials */}
+              <div className="bg-slate-50 p-4 border border-slate-200 rounded-xl space-y-3">
+                <h4 className="font-bold text-slate-900 text-sm">
+                  Credenciales de Conexión Supabase (Nube)
+                </h4>
+                <div className="space-y-2">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-500 mb-1">URL del Proyecto Supabase</label>
+                    <input
+                      type="text"
+                      value={dbConfigUrl}
+                      onChange={(e) => {
+                        setDbConfigUrl(e.target.value);
+                        setSaveSuccess(false);
+                      }}
+                      placeholder="https://your-project.supabase.co"
+                      className="w-full text-xs font-mono bg-white border border-slate-200 rounded-lg px-3 py-2 outline-none focus:border-indigo-500 text-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-500 mb-1">Anon Key / JWT de Supabase</label>
+                    <input
+                      type="password"
+                      value={dbConfigKey}
+                      onChange={(e) => {
+                        setDbConfigKey(e.target.value);
+                        setSaveSuccess(false);
+                      }}
+                      placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                      className="w-full text-xs font-mono bg-white border border-slate-200 rounded-lg px-3 py-2 outline-none focus:border-indigo-500 text-slate-800"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[11px] text-slate-400">
+                    {supabaseService.getCredentials().isEnvConfigured 
+                      ? '✔️ Cargadas desde variables de entorno.' 
+                      : '✏️ Configuración manual guardada localmente.'}
+                  </span>
+                  <button
+                    onClick={handleDbSaveAndConnect}
+                    className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs px-4 py-2 rounded-lg transition-colors shadow-sm"
+                  >
+                    Guardar y Conectar
+                  </button>
+                </div>
+                {saveSuccess && (
+                   <p className="text-xs text-emerald-600 font-semibold mt-1">¡Credenciales aplicadas correctamente! Intentando conectar...</p>
+                )}
+              </div>
+
+              <p>
+                Para que los cambios de tu inventario, ventas y tasa de cambio se guarden de forma automática y duradera, debes crear las siguientes tres tablas en tu base de datos de Supabase:
+              </p>
+              <div className="bg-slate-50 p-4 border border-slate-200 rounded-xl space-y-2">
+                <div className="flex justify-between items-center">
+                  <span className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                    <span className="bg-violet-100 text-violet-700 w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold">SQL</span> 
+                    Script de Creación de Tablas
+                  </span>
+                  <button 
+                    onClick={() => copyToClipboard(`CREATE TABLE config (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+
+CREATE TABLE products (
+  id TEXT PRIMARY KEY,
+  name TEXT,
+  category TEXT,
+  price NUMERIC,
+  currency TEXT,
+  unit TEXT,
+  units_per_case NUMERIC DEFAULT 1,
+  stock NUMERIC,
+  barcode TEXT,
+  cost NUMERIC DEFAULT 0,
+  profit_margin NUMERIC DEFAULT 0
+);
+
+CREATE TABLE sales (
+  id TEXT PRIMARY KEY,
+  timestamp BIGINT,
+  items JSONB,
+  total_usd NUMERIC,
+  total_bsf NUMERIC,
+  rate_at_sale NUMERIC,
+  payment_method TEXT,
+  customer_name TEXT,
+  payment_reference TEXT
+);
+
+INSERT INTO config (key, value) VALUES ('exchangeRate', '36.5') ON CONFLICT (key) DO NOTHING;
+
+-- Desactivar Row Level Security (RLS) para permitir lectura/escritura pública directa:
+ALTER TABLE config DISABLE ROW LEVEL SECURITY;
+ALTER TABLE products DISABLE ROW LEVEL SECURITY;
+ALTER TABLE sales DISABLE ROW LEVEL SECURITY;
+
+-- OPTATIVO: O si prefieres mantener RLS activado pero dar acceso libre al rol 'anon' de Supabase:
+-- DROP POLICY IF EXISTS "Permitir todo a anon en config" ON config;
+-- CREATE POLICY "Permitir todo a anon en config" ON config FOR ALL TO anon USING (true) WITH CHECK (true);
+-- DROP POLICY IF EXISTS "Permitir todo a anon en products" ON products;
+-- CREATE POLICY "Permitir todo a anon en products" ON products FOR ALL TO anon USING (true) WITH CHECK (true);
+-- DROP POLICY IF EXISTS "Permitir todo a anon en sales" ON sales;
+-- CREATE POLICY "Permitir todo a anon en sales" ON sales FOR ALL TO anon USING (true) WITH CHECK (true);`)}
+                    className="flex items-center gap-1 text-[11px] font-bold text-violet-600 hover:text-violet-700 hover:bg-violet-50 border border-violet-200 rounded px-2 py-1 transition-colors"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> Copiar SQL Completo
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500">Haz clic en el botón superior, luego ve al menú <strong>SQL Editor</strong> de tu panel de Supabase, crea una consulta (New Query), pega el código y presiona <strong>Run</strong>.</p>
+                <pre className="bg-slate-900 text-slate-100 px-3 py-2 border border-slate-800 rounded font-mono text-[10px] overflow-x-auto max-h-[160px] leading-relaxed">
+{`CREATE TABLE config (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+
+CREATE TABLE products (
+  id TEXT PRIMARY KEY,
+  name TEXT,
+  category TEXT,
+  price NUMERIC,
+  currency TEXT,
+  unit TEXT,
+  units_per_case NUMERIC DEFAULT 1,
+  stock NUMERIC,
+  barcode TEXT,
+  cost NUMERIC DEFAULT 0,
+  profit_margin NUMERIC DEFAULT 0
+);
+
+CREATE TABLE sales (
+  id TEXT PRIMARY KEY,
+  timestamp BIGINT,
+  items JSONB,
+  total_usd NUMERIC,
+  total_bsf NUMERIC,
+  rate_at_sale NUMERIC,
+  payment_method TEXT,
+  customer_name TEXT,
+  payment_reference TEXT
+);
+
+INSERT INTO config (key, value) VALUES ('exchangeRate', '36.5') ON CONFLICT (key) DO NOTHING;
+
+-- Desactivar Row Level Security (RLS) para permitir lectura/escritura pública directa:
+ALTER TABLE config DISABLE ROW LEVEL SECURITY;
+ALTER TABLE products DISABLE ROW LEVEL SECURITY;
+ALTER TABLE sales DISABLE ROW LEVEL SECURITY;
+
+-- OPTATIVO: O si prefieres mantener RLS activado pero dar acceso completo a 'anon':
+-- DROP POLICY IF EXISTS "Permitir todo a anon en config" ON config;
+-- CREATE POLICY "Permitir todo a anon en config" ON config FOR ALL TO anon USING (true) WITH CHECK (true);
+-- DROP POLICY IF EXISTS "Permitir todo a anon en products" ON products;
+-- CREATE POLICY "Permitir todo a anon en products" ON products FOR ALL TO anon USING (true) WITH CHECK (true);
+-- DROP POLICY IF EXISTS "Permitir todo a anon en sales" ON sales;
+-- CREATE POLICY "Permitir todo a anon en sales" ON sales FOR ALL TO anon USING (true) WITH CHECK (true);`}
+                </pre>
+              </div>
+              <div className="bg-violet-50 border border-violet-200 p-4 rounded-xl text-xs text-violet-800 space-y-1 bg-opacity-70">
+                <h5 className="font-bold">💡 Instrucción Rápida Supabase:</h5>
+                <ol className="list-decimal pl-4 space-y-1">
+                  <li>Pega el código SQL en el panel SQL Editor de Supabase y ejecútalo.</li>
+                  <li>Vuelve aquí y presiona <strong className="text-violet-950 text-xs">Verificar Conexión de Datos</strong>.</li>
+                </ol>
+              </div>
+            </div>
+
+            {/* Modal Actions */}
+            <div className="mt-6 pt-3 border-t border-slate-100 flex gap-3 font-sans">
+              <button 
+                onClick={() => {
+                  syncWithDatabase();
+                  setShowSyncModal(false);
+                }}
+                className="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-4 py-3 rounded-xl font-bold transition-colors shadow-sm text-sm"
+              >
+                Verificar Conexión de Datos
+              </button>
+              <button 
+                onClick={() => setShowSyncModal(false)}
+                className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-3 rounded-xl font-bold transition-colors text-sm"
+              >
+                Continuar en Modo Local
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;
