@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Sale, Product, Currency, PaymentMethod } from '../types';
-import { User, DollarSign, Calendar, CreditCard, Plus, ArrowLeftRight, Search, FileText, CheckCircle, RefreshCw, Smartphone, Sparkles, CheckSquare } from 'lucide-react';
+import { User, DollarSign, Calendar, CreditCard, Plus, ArrowLeftRight, Search, FileText, CheckCircle, RefreshCw, Smartphone, Sparkles, CheckSquare, Trash2 } from 'lucide-react';
 import { supabaseService } from '../services/supabaseService';
 
 interface Props {
@@ -8,6 +8,8 @@ interface Props {
   rate: number; // Current exchange rate
   onProcessSale: (sale: Sale | Sale[], updatedInventory: Product[]) => void;
   inventory: Product[];
+  onDeleteSale?: (saleId: string) => Promise<void> | void;
+  onUpdateSale?: (updatedSale: Sale) => Promise<void> | void;
 }
 
 interface ClientCreditProfile {
@@ -18,7 +20,7 @@ interface ClientCreditProfile {
   lastActivity: number;
 }
 
-const Credits: React.FC<Props> = ({ sales, rate, onProcessSale, inventory }) => {
+const Credits: React.FC<Props> = ({ sales, rate, onProcessSale, inventory, onDeleteSale, onUpdateSale }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedClientName, setSelectedClientName] = useState<string | null>(null);
   const [activeSegment, setActiveSegment] = useState<'DEBTORS' | 'SOLVENT'>('DEBTORS');
@@ -99,6 +101,7 @@ const Credits: React.FC<Props> = ({ sales, rate, onProcessSale, inventory }) => 
 
     const normSelected = selectedClientName.trim().toUpperCase();
     const history: Array<{
+      saleId?: string;
       date: number;
       concept: string;
       quantity: number;
@@ -117,6 +120,7 @@ const Credits: React.FC<Props> = ({ sales, rate, onProcessSale, inventory }) => 
         
         if (isAbono) {
           history.push({
+            saleId: sale.id,
             date: sale.timestamp,
             concept: sale.items[0]?.name || 'Abono / Pago de Crédito',
             quantity: 1,
@@ -139,6 +143,7 @@ const Credits: React.FC<Props> = ({ sales, rate, onProcessSale, inventory }) => 
               : item.price * item.quantity * sale.rateAtSale;
 
             history.push({
+              saleId: sale.id,
               date: sale.timestamp,
               concept: item.name,
               quantity: item.quantity,
@@ -584,6 +589,7 @@ const Credits: React.FC<Props> = ({ sales, rate, onProcessSale, inventory }) => 
                         <th className="p-3 text-center">Tasa Reg.</th>
                         <th className="p-3 text-right">Total USD</th>
                         <th className="p-3 text-right">Total BsF</th>
+                        <th className="p-3 text-center">Acciones</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-violet-100 bg-white">
@@ -618,13 +624,30 @@ const Credits: React.FC<Props> = ({ sales, rate, onProcessSale, inventory }) => 
                             <td className={`p-3 text-right font-medium ${isCreditPaidOffset ? 'text-emerald-700' : 'text-slate-600'}`}>
                               {isCreditPaidOffset ? `-${Math.abs(h.totalBsF).toLocaleString('es-VE', { maximumFractionDigits: 1 })}` : `${h.totalBsF.toLocaleString('es-VE', { maximumFractionDigits: 1 })}`} Bs
                             </td>
+                            <td className="p-3 text-center whitespace-nowrap">
+                              {onDeleteSale && h.saleId && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => { 
+                                    e.stopPropagation(); 
+                                    if (window.confirm('¿Estás seguro de eliminar esta transacción de crédito/abono? Los productos asociados retornarán automáticamente al inventario.')) {
+                                      onDeleteSale(h.saleId!); 
+                                    }
+                                  }}
+                                  className="text-rose-500 hover:text-rose-700 p-1 rounded-lg hover:bg-rose-50 transition-colors inline-flex items-center"
+                                  title="Eliminar esta transacción y restaurar el stock si aplica"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </td>
                           </tr>
                         );
                       })}
 
                       {clientHistory.length === 0 && (
                         <tr>
-                          <td colSpan={7} className="p-8 text-center text-slate-400 italic">
+                          <td colSpan={8} className="p-8 text-center text-slate-400 italic">
                             No se registran transacciones para este cliente.
                           </td>
                         </tr>

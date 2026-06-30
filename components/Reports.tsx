@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
-import { Product, Sale, PaymentMethod } from '../types';
+import { Product, Sale, PaymentMethod, Currency } from '../types';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { TrendingUp, DollarSign, Calendar, Download, Search, RefreshCw, Filter, ListCollapse, Trash2, AlertTriangle } from 'lucide-react';
+import { TrendingUp, DollarSign, Calendar, Download, Search, RefreshCw, Filter, ListCollapse, Trash2, AlertTriangle, Edit, X } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { supabaseService } from '../services/supabaseService';
@@ -12,13 +12,15 @@ interface Props {
   criticalThreshold?: number;
   inventory?: Product[];
   onGoToInventory?: () => void;
+  onDeleteSale?: (saleId: string) => Promise<void> | void;
+  onUpdateSale?: (updatedSale: Sale) => Promise<void> | void;
 }
 
 type TimeRange = 'DAILY' | 'WEEKLY' | 'MONTHLY';
 type FilterMode = 'PRESET' | 'SEARCH';
 type CustomQueryType = 'DAY' | 'WEEK' | 'MONTH' | 'RANGE';
 
-const Reports: React.FC<Props> = ({ sales, onRefreshData, criticalThreshold, inventory, onGoToInventory }) => {
+const Reports: React.FC<Props> = ({ sales, onRefreshData, criticalThreshold, inventory, onGoToInventory, onDeleteSale, onUpdateSale }) => {
   // Navigation & Control state
   const [filterMode, setFilterMode] = useState<FilterMode>('PRESET');
   const [timeRange, setTimeRange] = useState<TimeRange>('DAILY');
@@ -32,6 +34,58 @@ const Reports: React.FC<Props> = ({ sales, onRefreshData, criticalThreshold, inv
       ...prev,
       [id]: !prev[id]
     }));
+  };
+
+  // Edit modal state
+  const [editingSale, setEditingSale] = useState<Sale | null>(null);
+  const [editCustomerName, setEditCustomerName] = useState('');
+  const [editPaymentMethod, setEditPaymentMethod] = useState<PaymentMethod>(PaymentMethod.EFECTIVO_USD);
+  const [editPaymentReference, setEditPaymentReference] = useState('');
+  const [editTimestamp, setEditTimestamp] = useState('');
+  const [editTotalUSD, setEditTotalUSD] = useState('');
+  const [editTotalBsF, setEditTotalBsF] = useState('');
+
+  const startEditing = (sale: Sale) => {
+    setEditingSale(sale);
+    setEditCustomerName(sale.customerName || '');
+    setEditPaymentMethod(sale.paymentMethod);
+    setEditPaymentReference(sale.paymentReference || '');
+    
+    // Convert timestamp to YYYY-MM-DDTHH:mm for datetime-local picker
+    const d = new Date(sale.timestamp);
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const hours = String(d.getHours()).padStart(2, '0');
+    const minutes = String(d.getMinutes()).padStart(2, '0');
+    setEditTimestamp(`${year}-${month}-${day}T${hours}:${minutes}`);
+    
+    setEditTotalUSD(sale.totalUSD.toString());
+    setEditTotalBsF(sale.totalBsF.toString());
+  };
+
+  const handleSaveEdit = () => {
+    if (!editingSale || !onUpdateSale) return;
+    
+    const parsedTimestamp = new Date(editTimestamp).getTime();
+    if (isNaN(parsedTimestamp)) {
+      alert('Por favor, ingresa una fecha y hora válidas.');
+      return;
+    }
+
+    const updatedSale: Sale = {
+      ...editingSale,
+      customerName: editCustomerName.trim(),
+      paymentMethod: editPaymentMethod,
+      paymentReference: editPaymentReference.trim(),
+      timestamp: parsedTimestamp,
+      totalUSD: parseFloat(editTotalUSD) || editingSale.totalUSD,
+      totalBsF: parseFloat(editTotalBsF) || (parseFloat(editTotalUSD) * editingSale.rateAtSale)
+    };
+
+    onUpdateSale(updatedSale);
+    setEditingSale(null);
+    alert('¡Registro de transacción actualizado con éxito!');
   };
   
   // Custom picker state
@@ -884,11 +938,31 @@ const Reports: React.FC<Props> = ({ sales, onRefreshData, criticalThreshold, inv
                     </tr>
                     {isExpanded && (
                       <tr className="bg-slate-50/30">
-                        <td colSpan={6} className="px-5 py-4 border-l-4 border-violet-600 bg-violet-50/10">
+                        <td colSpan={6} className="px-5 py-4 border-l-4 border-violet-600 bg-violet-50/10 animate-fade-in">
                           <div className="space-y-3">
-                            <div className="flex items-center justify-between border-b border-violet-100/60 pb-1.5">
+                            <div className="flex items-center justify-between border-b border-violet-100/60 pb-1.5 flex-wrap gap-2">
                               <span className="text-xs font-black text-violet-900">Detalle de Productos Vendidos ({items.length})</span>
-                              <span className="text-[10px] text-slate-400 font-semibold">ID: {sale.id.slice(0, 8)}</span>
+                              <div className="flex items-center gap-2">
+                                <span className="text-[10px] text-slate-400 font-mono mr-2">ID: {sale.id.slice(0, 8)}</span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); startEditing(sale); }}
+                                  className="flex items-center gap-1 bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold px-2.5 py-1 rounded text-[11px] transition-colors border border-amber-200"
+                                  title="Editar nombre de cliente, método de pago, referencia o fecha"
+                                >
+                                  <Edit className="w-3.5 h-3.5" /> Editar Datos
+                                </button>
+                                {onDeleteSale && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => { e.stopPropagation(); onDeleteSale(sale.id); }}
+                                    className="flex items-center gap-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold px-2.5 py-1 rounded text-[11px] transition-colors border border-rose-200"
+                                    title="Eliminar esta transacción y regresar productos al inventario"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" /> Borrar y Regresar Stock
+                                  </button>
+                                )}
+                              </div>
                             </div>
                             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                               {items.map((item, index) => {
@@ -997,9 +1071,29 @@ const Reports: React.FC<Props> = ({ sales, onRefreshData, criticalThreshold, inv
 
                 {/* Expanded Products list for Mobile */}
                 {isExpanded && (
-                  <div className="mt-3 pt-3 border-t border-dashed border-violet-100 space-y-2">
-                    <div className="text-[10px] font-extrabold text-violet-800 uppercase tracking-wider pb-1">
-                      Desglose de productos:
+                  <div className="mt-3 pt-3 border-t border-dashed border-violet-100 space-y-2 animate-fade-in">
+                    <div className="flex justify-between items-center pb-2 border-b border-violet-100/45 flex-wrap gap-1.5">
+                      <span className="text-[10px] font-extrabold text-violet-800 uppercase tracking-wider">
+                        Desglose de productos:
+                      </span>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); startEditing(sale); }}
+                          className="flex items-center gap-1 bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold px-2 py-0.5 rounded text-[10px] transition-colors border border-amber-200"
+                        >
+                          <Edit className="w-3 h-3" /> Editar
+                        </button>
+                        {onDeleteSale && (
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); onDeleteSale(sale.id); }}
+                            className="flex items-center gap-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold px-2 py-0.5 rounded text-[10px] transition-colors border border-rose-200"
+                          >
+                            <Trash2 className="w-3 h-3" /> Borrar
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="space-y-1.5">
                       {items.map((item, index) => {
@@ -1041,6 +1135,138 @@ const Reports: React.FC<Props> = ({ sales, onRefreshData, criticalThreshold, inv
         </div>
       </div>
 
+      {/* --- Edit Transaction Modal --- */}
+      {editingSale && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full shadow-2xl flex flex-col p-6 animate-fade-in animate-scale">
+            
+            {/* Header */}
+            <div className="flex justify-between items-center mb-4 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Edit className="w-5 h-5 text-amber-600" />
+                <h3 className="text-base font-bold text-slate-900">
+                  Editar Datos de Transacción
+                </h3>
+              </div>
+              <button 
+                onClick={() => setEditingSale(null)}
+                className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Form Fields */}
+            <div className="space-y-4 text-sm leading-relaxed text-slate-600">
+              
+              {/* Customer Name */}
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-1">
+                  Cliente / Notas
+                </label>
+                <input
+                  type="text"
+                  value={editCustomerName}
+                  onChange={(e) => setEditCustomerName(e.target.value)}
+                  placeholder="Cliente General, Nombre, etc."
+                  className="w-full text-xs bg-white border border-slate-200 rounded-lg px-3 py-2 outline-none focus:border-indigo-500 text-slate-800 font-medium"
+                />
+              </div>
+
+              {/* Payment Method */}
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-1">
+                  Método de Pago
+                </label>
+                <select
+                  value={editPaymentMethod}
+                  onChange={(e) => setEditPaymentMethod(e.target.value as PaymentMethod)}
+                  className="w-full text-xs bg-white border border-slate-200 rounded-lg px-3 py-2 outline-none focus:border-indigo-500 text-slate-800 font-medium"
+                >
+                  <option value={PaymentMethod.EFECTIVO_USD}>{PaymentMethod.EFECTIVO_USD}</option>
+                  <option value={PaymentMethod.PAGO_MOVIL}>{PaymentMethod.PAGO_MOVIL}</option>
+                  <option value={PaymentMethod.PUNTO_VENTA}>{PaymentMethod.PUNTO_VENTA}</option>
+                  <option value={PaymentMethod.EFECTIVO_BSF}>{PaymentMethod.EFECTIVO_BSF}</option>
+                  <option value={PaymentMethod.CREDITO}>{PaymentMethod.CREDITO}</option>
+                </select>
+              </div>
+
+              {/* Payment Reference */}
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-1">
+                  Referencia de Pago
+                </label>
+                <input
+                  type="text"
+                  value={editPaymentReference}
+                  onChange={(e) => setEditPaymentReference(e.target.value)}
+                  placeholder="Número de referencia, comprobante, etc."
+                  className="w-full text-xs bg-white border border-slate-200 rounded-lg px-3 py-2 outline-none focus:border-indigo-500 text-slate-800 font-medium"
+                />
+              </div>
+
+              {/* Date / Timestamp */}
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-1">
+                  Fecha y Hora de la Operación
+                </label>
+                <input
+                  type="datetime-local"
+                  value={editTimestamp}
+                  onChange={(e) => setEditTimestamp(e.target.value)}
+                  className="w-full text-xs bg-white border border-slate-200 rounded-lg px-3 py-2 outline-none focus:border-indigo-500 text-slate-800 font-mono"
+                />
+              </div>
+
+              {/* Editable Amount Fields */}
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                    Monto Total (USD)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={editTotalUSD}
+                    onChange={(e) => setEditTotalUSD(e.target.value)}
+                    className="w-full text-xs bg-white border border-slate-200 rounded-lg px-3 py-2 outline-none focus:border-indigo-500 text-slate-800 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                    Monto Total (BsF)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={editTotalBsF}
+                    onChange={(e) => setEditTotalBsF(e.target.value)}
+                    className="w-full text-xs bg-white border border-slate-200 rounded-lg px-3 py-2 outline-none focus:border-indigo-500 text-slate-800 font-mono"
+                  />
+                </div>
+              </div>
+
+            </div>
+
+            {/* Modal Actions */}
+            <div className="mt-6 pt-3 border-t border-slate-100 flex gap-2">
+              <button 
+                onClick={handleSaveEdit}
+                className="flex-1 bg-indigo-900 hover:bg-indigo-950 text-white px-4 py-2.5 rounded-xl font-bold transition-colors shadow-sm text-xs"
+              >
+                Guardar Cambios
+              </button>
+              <button 
+                onClick={() => setEditingSale(null)}
+                className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2.5 rounded-xl font-bold transition-colors text-xs"
+              >
+                Cancelar
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
     </div>
   );
 };

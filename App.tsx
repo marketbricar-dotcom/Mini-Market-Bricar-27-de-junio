@@ -254,6 +254,67 @@ const App: React.FC = () => {
     }
   };
 
+  const handleDeleteSale = async (saleId: string) => {
+    const saleToDelete = sales.find(s => s.id === saleId);
+    if (!saleToDelete) return;
+
+    // Calculate restored inventory
+    const updatedInventory = [...inventory];
+    if (saleToDelete.items && Array.isArray(saleToDelete.items)) {
+      saleToDelete.items.forEach(item => {
+        if (!item.isManual && item.productId) {
+          const idx = updatedInventory.findIndex(p => p.id === item.productId);
+          if (idx !== -1) {
+            updatedInventory[idx] = {
+              ...updatedInventory[idx],
+              stock: updatedInventory[idx].stock + item.quantity
+            };
+          }
+        }
+      });
+    }
+
+    // Optimistically update local states
+    setSales(prev => prev.filter(s => s.id !== saleId));
+    setInventory(updatedInventory);
+
+    // Background Sync
+    if (syncStatus.sheetsConfigured) {
+      setBackgroundSyncing(true);
+      
+      // Delete sale from Supabase
+      const okDelete = await supabaseService.deleteSale(saleId);
+      
+      // Update each updated product in Supabase
+      if (saleToDelete.items && Array.isArray(saleToDelete.items)) {
+        for (const item of saleToDelete.items) {
+          if (!item.isManual && item.productId) {
+            const prod = updatedInventory.find(p => p.id === item.productId);
+            if (prod) {
+              await supabaseService.saveProduct(prod, false);
+            }
+          }
+        }
+      }
+      
+      setBackgroundSyncing(false);
+      if (!okDelete) console.warn('Sync failed for sale deletion');
+    }
+  };
+
+  const handleUpdateSale = async (updatedSale: Sale) => {
+    // Optimistically update local state
+    setSales(prev => prev.map(s => s.id === updatedSale.id ? updatedSale : s));
+
+    // Background Sync
+    if (syncStatus.sheetsConfigured) {
+      setBackgroundSyncing(true);
+      const ok = await supabaseService.updateSale(updatedSale);
+      setBackgroundSyncing(false);
+      if (!ok) console.warn('Sync failed for sale update');
+    }
+  };
+
   // --- Direct Column Header Copier Helper ---
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -445,7 +506,14 @@ ALTER TABLE sales DISABLE ROW LEVEL SECURITY;
               )}
 
             {activeTab === 'CREDITS' && (
-                <Credits sales={sales} rate={rate} onProcessSale={handleProcessSale} inventory={inventory} />
+                <Credits 
+                  sales={sales} 
+                  rate={rate} 
+                  onProcessSale={handleProcessSale} 
+                  inventory={inventory} 
+                  onDeleteSale={handleDeleteSale}
+                  onUpdateSale={handleUpdateSale}
+                />
             )}
 
             {activeTab === 'REPORTS' && (
@@ -455,6 +523,8 @@ ALTER TABLE sales DISABLE ROW LEVEL SECURITY;
                   criticalThreshold={criticalThreshold}
                   inventory={inventory}
                   onGoToInventory={() => setActiveTab('INVENTORY')}
+                  onDeleteSale={handleDeleteSale}
+                  onUpdateSale={handleUpdateSale}
                 />
             )}
 

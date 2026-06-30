@@ -463,6 +463,61 @@ export const supabaseService = {
   },
 
   /**
+   * Deletes a sale from the 'sales' table.
+   */
+  async deleteSale(saleId: string): Promise<boolean> {
+    if (!supabase) return false;
+    try {
+      const { error } = await supabase
+        .from('sales')
+        .delete()
+        .eq('id', saleId);
+
+      if (error) {
+        console.error('Error deleting sale from Supabase:', error.message);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      console.error('Exception deleting sale:', e);
+      return false;
+    }
+  },
+
+  /**
+   * Updates an existing sale in 'sales' table.
+   */
+  async updateSale(sale: Sale): Promise<boolean> {
+    if (!supabase) return false;
+    try {
+      const payload = {
+        timestamp: sale.timestamp,
+        items: sale.items,
+        total_usd: sale.totalUSD,
+        total_bsf: sale.totalBsF,
+        rate_at_sale: sale.rateAtSale,
+        payment_method: sale.paymentMethod,
+        customer_name: sale.customerName || '',
+        payment_reference: sale.paymentReference || ''
+      };
+
+      const { error } = await supabase
+        .from('sales')
+        .update(payload)
+        .eq('id', sale.id);
+
+      if (error) {
+        console.error('Error updating sale in Supabase:', error.message);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      console.error('Exception updating sale:', e);
+      return false;
+    }
+  },
+
+  /**
    * Gracefully updates any status on a 'credits' table if it exists in Supabase.
    */
   async updateCreditStatus(customerName: string, status: string): Promise<boolean> {
