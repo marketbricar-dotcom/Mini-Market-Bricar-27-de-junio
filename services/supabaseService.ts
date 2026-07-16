@@ -166,16 +166,52 @@ export const supabaseService = {
   async saveExchangeRate(rate: number): Promise<boolean> {
     if (!supabase) return false;
     try {
-      const { error } = await supabase
-        .from('config')
-        .upsert({ key: 'exchangeRate', value: rate.toString() }, { onConflict: 'key' });
+      const payload = { key: 'exchangeRate', value: rate.toString() };
 
-      if (error) {
-        console.error('Error saving exchange rate to Supabase:', error.message);
-        if (error.message.toLowerCase().includes('row-level security') || error.message.toLowerCase().includes('rls') || error.message.toLowerCase().includes('policy')) {
-          rlsErrorListener?.('config', error.message);
+      const { data: existing, error: checkError } = await supabase
+        .from('config')
+        .select('key')
+        .eq('key', 'exchangeRate')
+        .maybeSingle();
+
+      if (checkError) {
+        console.warn('Error checking exchange rate, falling back to upsert:', checkError.message);
+        const { error } = await supabase
+          .from('config')
+          .upsert(payload, { onConflict: 'key' });
+        
+        if (error) {
+          console.error('Error saving exchange rate to Supabase:', error.message);
+          if (error.message.toLowerCase().includes('row-level security') || error.message.toLowerCase().includes('rls') || error.message.toLowerCase().includes('policy')) {
+            rlsErrorListener?.('config', error.message);
+          }
+          return false;
         }
-        return false;
+      } else if (existing) {
+        const { error: updateError } = await supabase
+          .from('config')
+          .update(payload)
+          .eq('key', 'exchangeRate');
+
+        if (updateError) {
+          console.error('Error updating exchange rate in Supabase:', updateError.message);
+          if (updateError.message.toLowerCase().includes('row-level security') || updateError.message.toLowerCase().includes('rls') || updateError.message.toLowerCase().includes('policy')) {
+            rlsErrorListener?.('config', updateError.message);
+          }
+          return false;
+        }
+      } else {
+        const { error: insertError } = await supabase
+          .from('config')
+          .insert(payload);
+
+        if (insertError) {
+          console.error('Error inserting exchange rate in Supabase:', insertError.message);
+          if (insertError.message.toLowerCase().includes('row-level security') || insertError.message.toLowerCase().includes('rls') || insertError.message.toLowerCase().includes('policy')) {
+            rlsErrorListener?.('config', insertError.message);
+          }
+          return false;
+        }
       }
       return true;
     } catch (e: any) {
@@ -225,16 +261,52 @@ export const supabaseService = {
   async saveCriticalThreshold(threshold: number): Promise<boolean> {
     if (!supabase) return false;
     try {
-      const { error } = await supabase
-        .from('config')
-        .upsert({ key: 'criticalThreshold', value: threshold.toString() }, { onConflict: 'key' });
+      const payload = { key: 'criticalThreshold', value: threshold.toString() };
 
-      if (error) {
-        console.error('Error saving criticalThreshold to Supabase:', error.message);
-        if (error.message.toLowerCase().includes('row-level security') || error.message.toLowerCase().includes('rls') || error.message.toLowerCase().includes('policy')) {
-          rlsErrorListener?.('config', error.message);
+      const { data: existing, error: checkError } = await supabase
+        .from('config')
+        .select('key')
+        .eq('key', 'criticalThreshold')
+        .maybeSingle();
+
+      if (checkError) {
+        console.warn('Error checking criticalThreshold, falling back to upsert:', checkError.message);
+        const { error } = await supabase
+          .from('config')
+          .upsert(payload, { onConflict: 'key' });
+
+        if (error) {
+          console.error('Error saving criticalThreshold to Supabase:', error.message);
+          if (error.message.toLowerCase().includes('row-level security') || error.message.toLowerCase().includes('rls') || error.message.toLowerCase().includes('policy')) {
+            rlsErrorListener?.('config', error.message);
+          }
+          return false;
         }
-        return false;
+      } else if (existing) {
+        const { error: updateError } = await supabase
+          .from('config')
+          .update(payload)
+          .eq('key', 'criticalThreshold');
+
+        if (updateError) {
+          console.error('Error updating criticalThreshold in Supabase:', updateError.message);
+          if (updateError.message.toLowerCase().includes('row-level security') || updateError.message.toLowerCase().includes('rls') || updateError.message.toLowerCase().includes('policy')) {
+            rlsErrorListener?.('config', updateError.message);
+          }
+          return false;
+        }
+      } else {
+        const { error: insertError } = await supabase
+          .from('config')
+          .insert(payload);
+
+        if (insertError) {
+          console.error('Error inserting criticalThreshold in Supabase:', insertError.message);
+          if (insertError.message.toLowerCase().includes('row-level security') || insertError.message.toLowerCase().includes('rls') || insertError.message.toLowerCase().includes('policy')) {
+            rlsErrorListener?.('config', insertError.message);
+          }
+          return false;
+        }
       }
       return true;
     } catch (e: any) {
@@ -304,16 +376,53 @@ export const supabaseService = {
         profit_margin: product.profitMargin || 0
       };
 
-      const { error } = await supabase
+      // Check if product exists to determine INSERT vs UPDATE
+      const { data: existing, error: checkError } = await supabase
         .from('products')
-        .upsert(payload, { onConflict: 'id' });
+        .select('id')
+        .eq('id', product.id)
+        .maybeSingle();
 
-      if (error) {
-        console.error('Error saving product to Supabase:', error.message);
-        if (error.message.toLowerCase().includes('row-level security') || error.message.toLowerCase().includes('rls') || error.message.toLowerCase().includes('policy')) {
-          rlsErrorListener?.('products', error.message);
+      if (checkError) {
+        console.warn('Error checking product existence, falling back to upsert:', checkError.message);
+        const { error: prodError } = await supabase
+          .from('products')
+          .upsert(payload, { onConflict: 'id' });
+        
+        if (prodError) {
+          console.error('Error upserting product to Supabase:', prodError.message);
+          if (prodError.message.toLowerCase().includes('row-level security') || prodError.message.toLowerCase().includes('rls') || prodError.message.toLowerCase().includes('policy')) {
+            rlsErrorListener?.('products', prodError.message);
+          }
+          return false;
         }
-        return false;
+      } else if (existing) {
+        // Exists, perform update
+        const { error: updateError } = await supabase
+          .from('products')
+          .update(payload)
+          .eq('id', product.id);
+
+        if (updateError) {
+          console.error('Error updating product in Supabase:', updateError.message);
+          if (updateError.message.toLowerCase().includes('row-level security') || updateError.message.toLowerCase().includes('rls') || updateError.message.toLowerCase().includes('policy')) {
+            rlsErrorListener?.('products', updateError.message);
+          }
+          return false;
+        }
+      } else {
+        // Does not exist, perform insert
+        const { error: insertError } = await supabase
+          .from('products')
+          .insert(payload);
+
+        if (insertError) {
+          console.error('Error inserting product in Supabase:', insertError.message);
+          if (insertError.message.toLowerCase().includes('row-level security') || insertError.message.toLowerCase().includes('rls') || insertError.message.toLowerCase().includes('policy')) {
+            rlsErrorListener?.('products', insertError.message);
+          }
+          return false;
+        }
       }
       return true;
     } catch (e: any) {
@@ -416,7 +525,7 @@ export const supabaseService = {
       const payload = {
         id: sale.id,
         timestamp: sale.timestamp,
-        items: JSON.stringify(sale.items), // Stringify items to support both text and jsonb postgres columns
+        items: typeof sale.items === 'string' ? sale.items : JSON.stringify(sale.items), // Stringify items to support both text and jsonb postgres columns
         total_usd: sale.totalUSD,
         total_bsf: sale.totalBsF,
         rate_at_sale: sale.rateAtSale,
@@ -425,17 +534,53 @@ export const supabaseService = {
         payment_reference: sale.paymentReference || ''
       };
 
-      // 1. Upsert sale record (supports both new sales and updating existing ones on unique id conflict)
-      const { error: saleError } = await supabase
+      // Check if sale exists to determine INSERT vs UPDATE
+      const { data: existing, error: checkError } = await supabase
         .from('sales')
-        .upsert(payload, { onConflict: 'id' });
+        .select('id')
+        .eq('id', sale.id)
+        .maybeSingle();
 
-      if (saleError) {
-        console.error('Failed to upsert sale row in Supabase:', saleError.message);
-        if (saleError.message.toLowerCase().includes('row-level security') || saleError.message.toLowerCase().includes('rls') || saleError.message.toLowerCase().includes('policy')) {
-          rlsErrorListener?.('sales', saleError.message);
+      if (checkError) {
+        console.warn('Error checking sale existence, falling back to upsert:', checkError.message);
+        const { error: saleError } = await supabase
+          .from('sales')
+          .upsert(payload, { onConflict: 'id' });
+
+        if (saleError) {
+          console.error('Failed to upsert sale row in Supabase:', saleError.message);
+          if (saleError.message.toLowerCase().includes('row-level security') || saleError.message.toLowerCase().includes('rls') || saleError.message.toLowerCase().includes('policy')) {
+            rlsErrorListener?.('sales', saleError.message);
+          }
+          return false;
         }
-        return false;
+      } else if (existing) {
+        // Perform UPDATE
+        const { error: updateError } = await supabase
+          .from('sales')
+          .update(payload)
+          .eq('id', sale.id);
+
+        if (updateError) {
+          console.error('Failed to update sale row in Supabase:', updateError.message);
+          if (updateError.message.toLowerCase().includes('row-level security') || updateError.message.toLowerCase().includes('rls') || updateError.message.toLowerCase().includes('policy')) {
+            rlsErrorListener?.('sales', updateError.message);
+          }
+          return false;
+        }
+      } else {
+        // Perform INSERT
+        const { error: insertError } = await supabase
+          .from('sales')
+          .insert(payload);
+
+        if (insertError) {
+          console.error('Failed to insert sale row in Supabase:', insertError.message);
+          if (insertError.message.toLowerCase().includes('row-level security') || insertError.message.toLowerCase().includes('rls') || insertError.message.toLowerCase().includes('policy')) {
+            rlsErrorListener?.('sales', insertError.message);
+          }
+          return false;
+        }
       }
 
       // 2. Update stock value for each item in the product list

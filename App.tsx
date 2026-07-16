@@ -79,6 +79,28 @@ const App: React.FC = () => {
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [backgroundSyncing, setBackgroundSyncing] = useState(false);
 
+  // Refs to avoid stale closures in background sync callbacks
+  const inventoryRef = React.useRef(inventory);
+  const salesRef = React.useRef(sales);
+  const rateRef = React.useRef(rate);
+  const criticalThresholdRef = React.useRef(criticalThreshold);
+
+  React.useEffect(() => {
+    inventoryRef.current = inventory;
+  }, [inventory]);
+
+  React.useEffect(() => {
+    salesRef.current = sales;
+  }, [sales]);
+
+  React.useEffect(() => {
+    rateRef.current = rate;
+  }, [rate]);
+
+  React.useEffect(() => {
+    criticalThresholdRef.current = criticalThreshold;
+  }, [criticalThreshold]);
+
   // States for manual config inputs in the modal
   const [dbConfigUrl, setDbConfigUrl] = useState(() => supabaseService.getCredentials().url);
   const [dbConfigKey, setDbConfigKey] = useState(() => supabaseService.getCredentials().anonKey);
@@ -257,7 +279,7 @@ const App: React.FC = () => {
         const remaining: Sale[] = [];
         for (const sale of queue.sales) {
           // Pass current state inventory to update stock correctly in Supabase
-          const ok = await supabaseService.saveSale(sale, inventory);
+          const ok = await supabaseService.saveSale(sale, inventoryRef.current);
           if (!ok) remaining.push(sale);
         }
         if (remaining.length !== queue.sales.length) {
@@ -293,10 +315,10 @@ const App: React.FC = () => {
         const allDone = await processSyncQueue();
         if (allDone) {
           // If queue is clean, fetch fresh state from database
-          const dbRate = await supabaseService.fetchExchangeRate(rate);
+          const dbRate = await supabaseService.fetchExchangeRate(rateRef.current);
           const dbInventory = await supabaseService.fetchInventory();
           const dbSales = await supabaseService.fetchSales();
-          const dbThreshold = await supabaseService.fetchCriticalThreshold(criticalThreshold);
+          const dbThreshold = await supabaseService.fetchCriticalThreshold(criticalThresholdRef.current);
 
           setRate(dbRate);
           setInventory(dbInventory);
@@ -314,10 +336,10 @@ const App: React.FC = () => {
           // There is still pending stuff or we are offline
           // Let's try to fetch if we can reach Supabase, and merge with current pending local queue changes
           try {
-            const dbRate = await supabaseService.fetchExchangeRate(rate);
+            const dbRate = await supabaseService.fetchExchangeRate(rateRef.current);
             const dbInventory = await supabaseService.fetchInventory();
             const dbSales = await supabaseService.fetchSales();
-            const dbThreshold = await supabaseService.fetchCriticalThreshold(criticalThreshold);
+            const dbThreshold = await supabaseService.fetchCriticalThreshold(criticalThresholdRef.current);
 
             const merged = mergeDbAndLocalQueue(dbRate, dbInventory, dbSales, dbThreshold);
             setRate(merged.rate);
