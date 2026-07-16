@@ -1,11 +1,11 @@
 import { createClient } from '@supabase/supabase-js';
 import { Product, Sale, Currency, ProductCategory, PaymentMethod } from '../types';
 
-// Read from environment variables or localStorage
+// Leer credenciales desde variables de entorno o almacenamiento local
 let supabaseUrl = import.meta.env.VITE_SUPABASE_URL || localStorage.getItem('venstore_supabase_url') || '';
 let supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || localStorage.getItem('venstore_supabase_anon_key') || '';
 
-// Initialize client
+// Inicializar el cliente de Supabase
 export let supabase = supabaseUrl && supabaseAnonKey 
   ? createClient(supabaseUrl, supabaseAnonKey) 
   : null;
@@ -46,7 +46,7 @@ export const supabaseService = {
   },
 
   /**
-   * Check connection by querying the config table.
+   * Verifica la conexión consultando las tablas principales de la base de datos.
    */
   async checkConnection(): Promise<{ success: boolean; missingTables: string[]; error?: string; isOffline?: boolean }> {
     if (!supabase) {
@@ -67,7 +67,7 @@ export const supabaseService = {
     };
 
     try {
-      // 1. Test config
+      // 1. Probar tabla de configuración
       const { error: confError } = await supabase.from('config').select('key').limit(1);
       if (confError) {
         console.warn('Error reading config table:', confError.message);
@@ -79,7 +79,7 @@ export const supabaseService = {
         }
       }
 
-      // 2. Test products
+      // 2. Probar tabla de productos
       const { error: prodError } = await supabase.from('products').select('id').limit(1);
       if (prodError) {
         console.warn('Error reading products table:', prodError.message);
@@ -91,7 +91,7 @@ export const supabaseService = {
         }
       }
 
-      // 3. Test sales
+      // 3. Probar tabla de ventas
       const { error: salesError } = await supabase.from('sales').select('id').limit(1);
       if (salesError) {
         console.warn('Error reading sales table:', salesError.message);
@@ -130,7 +130,7 @@ export const supabaseService = {
   },
 
   /**
-   * Fetches exchange rate from Supabase 'config' table.
+   * Obtiene la tasa de cambio de la tabla 'config'.
    */
   async fetchExchangeRate(fallbackRate: number): Promise<number> {
     if (!supabase) return fallbackRate;
@@ -151,7 +151,7 @@ export const supabaseService = {
         return isNaN(parsed) ? fallbackRate : parsed;
       }
 
-      // If key doesn't exist, try to save it
+      // Si no existe, intenta guardarla
       await this.saveExchangeRate(fallbackRate);
       return fallbackRate;
     } catch (e) {
@@ -161,7 +161,7 @@ export const supabaseService = {
   },
 
   /**
-   * Saves/Updates exchange rate in Supabase 'config' table.
+   * Guarda o actualiza la tasa de cambio en la tabla 'config'.
    */
   async saveExchangeRate(rate: number): Promise<boolean> {
     if (!supabase) return false;
@@ -225,7 +225,7 @@ export const supabaseService = {
   },
 
   /**
-   * Fetches critical stock threshold from Supabase 'config' table.
+   * Obtiene el umbral de alerta crítica de stock.
    */
   async fetchCriticalThreshold(fallback: number): Promise<number> {
     if (!supabase) return fallback;
@@ -246,7 +246,7 @@ export const supabaseService = {
         return isNaN(parsed) ? fallback : parsed;
       }
 
-      // If key doesn't exist, try to save it
+      // Si no existe, intenta guardarlo
       await this.saveCriticalThreshold(fallback);
       return fallback;
     } catch (e) {
@@ -256,7 +256,7 @@ export const supabaseService = {
   },
 
   /**
-   * Saves/Updates critical stock threshold in Supabase 'config' table.
+   * Guarda o actualiza el umbral de alerta crítica.
    */
   async saveCriticalThreshold(threshold: number): Promise<boolean> {
     if (!supabase) return false;
@@ -320,7 +320,7 @@ export const supabaseService = {
   },
 
   /**
-   * Fetches all products from 'products' table.
+   * Obtiene todos los productos del inventario.
    */
   async fetchInventory(): Promise<Product[]> {
     if (!supabase) return [];
@@ -357,7 +357,7 @@ export const supabaseService = {
   },
 
   /**
-   * Saves (adds or updates) a product.
+   * Guarda un producto (insértalo si no existe, actualízalo si ya existe).
    */
   async saveProduct(product: Product, _isNew: boolean): Promise<boolean> {
     if (!supabase) return false;
@@ -376,7 +376,7 @@ export const supabaseService = {
         profit_margin: product.profitMargin || 0
       };
 
-      // Check if product exists to determine INSERT vs UPDATE
+      // Verificar existencia antes de decidir si insertar o actualizar
       const { data: existing, error: checkError } = await supabase
         .from('products')
         .select('id')
@@ -397,7 +397,7 @@ export const supabaseService = {
           return false;
         }
       } else if (existing) {
-        // Exists, perform update
+        // El producto ya existe, actualizamos
         const { error: updateError } = await supabase
           .from('products')
           .update(payload)
@@ -411,7 +411,7 @@ export const supabaseService = {
           return false;
         }
       } else {
-        // Does not exist, perform insert
+        // No existe, insertamos un registro nuevo
         const { error: insertError } = await supabase
           .from('products')
           .insert(payload);
@@ -436,7 +436,7 @@ export const supabaseService = {
   },
 
   /**
-   * Deletes a product from 'products' table.
+   * Elimina un producto.
    */
   async deleteProduct(productId: string): Promise<boolean> {
     if (!supabase) return false;
@@ -458,15 +458,14 @@ export const supabaseService = {
   },
 
   /**
-   * Fetches sales from 'sales' table.
-   * Automatically clears records older than 1 year to comply with data retention policy.
+   * Obtiene el listado de ventas (limita automáticamente a 1 año de retención de datos).
    */
   async fetchSales(): Promise<Sale[]> {
     if (!supabase) return [];
     try {
       const oneYearAgo = Date.now() - 365 * 24 * 60 * 60 * 1000;
       
-      // Auto-prune old sales on load to guarantee 1-year retention limit
+      // Depuración automática de registros con más de 1 año al cargar
       try {
         await supabase
           .from('sales')
@@ -517,7 +516,7 @@ export const supabaseService = {
   },
 
   /**
-   * Saves a sale (appends to 'sales' table) and updates stocks in 'products' table.
+   * Registra una venta en 'sales' y actualiza el stock correspondiente en 'products'.
    */
   async saveSale(sale: Sale, updatedInventory: Product[]): Promise<boolean> {
     if (!supabase) return false;
@@ -525,7 +524,7 @@ export const supabaseService = {
       const payload = {
         id: sale.id,
         timestamp: sale.timestamp,
-        items: typeof sale.items === 'string' ? sale.items : JSON.stringify(sale.items), // Stringify items to support both text and jsonb postgres columns
+        items: typeof sale.items === 'string' ? sale.items : JSON.stringify(sale.items),
         total_usd: sale.totalUSD,
         total_bsf: sale.totalBsF,
         rate_at_sale: sale.rateAtSale,
@@ -534,7 +533,7 @@ export const supabaseService = {
         payment_reference: sale.paymentReference || ''
       };
 
-      // Check if sale exists to determine INSERT vs UPDATE
+      // Verificar existencia antes de decidir si insertar o actualizar
       const { data: existing, error: checkError } = await supabase
         .from('sales')
         .select('id')
@@ -555,7 +554,7 @@ export const supabaseService = {
           return false;
         }
       } else if (existing) {
-        // Perform UPDATE
+        // Venta existente, realizar actualización
         const { error: updateError } = await supabase
           .from('sales')
           .update(payload)
@@ -569,7 +568,7 @@ export const supabaseService = {
           return false;
         }
       } else {
-        // Perform INSERT
+        // Registro de venta nuevo, realizar inserción
         const { error: insertError } = await supabase
           .from('sales')
           .insert(payload);
@@ -583,7 +582,7 @@ export const supabaseService = {
         }
       }
 
-      // 2. Update stock value for each item in the product list
+      // 2. Actualizar el stock de cada producto involucrado en la venta
       for (const item of sale.items) {
         if (!item.isManual && item.productId) {
           const matchingProduct = updatedInventory.find(p => p.id === item.productId);
@@ -612,14 +611,13 @@ export const supabaseService = {
   },
 
   /**
-   * Explicitly prunes database sales older than 1 year (365 days).
+   * Depura de forma explícita ventas con antigüedad mayor a 1 año (365 días).
    */
   async pruneOldSales(): Promise<{ success: boolean, countDeleted?: number, error?: string }> {
     if (!supabase) return { success: false, error: 'Supabase no conectado' };
     try {
       const oneYearAgo = Date.now() - 365 * 24 * 60 * 60 * 1000;
       
-      // Get count first (just to verify deletions)
       const { data, error } = await supabase
         .from('sales')
         .delete()
@@ -644,7 +642,7 @@ export const supabaseService = {
   },
 
   /**
-   * Deletes a sale from the 'sales' table.
+   * Elimina un registro de venta.
    */
   async deleteSale(saleId: string): Promise<boolean> {
     if (!supabase) return false;
@@ -666,14 +664,14 @@ export const supabaseService = {
   },
 
   /**
-   * Updates an existing sale in 'sales' table.
+   * Actualiza una venta directamente en Supabase.
    */
   async updateSale(sale: Sale): Promise<boolean> {
     if (!supabase) return false;
     try {
       const payload = {
         timestamp: sale.timestamp,
-        items: JSON.stringify(sale.items), // Stringify items to support both text and jsonb columns
+        items: JSON.stringify(sale.items),
         total_usd: sale.totalUSD,
         total_bsf: sale.totalBsF,
         rate_at_sale: sale.rateAtSale,
@@ -699,7 +697,7 @@ export const supabaseService = {
   },
 
   /**
-   * Gracefully updates any status on a 'credits' table if it exists in Supabase.
+   * Actualiza el estado de la tabla de créditos.
    */
   async updateCreditStatus(customerName: string, status: string): Promise<boolean> {
     if (!supabase) return false;

@@ -10,12 +10,13 @@ import { supabaseService } from './services/supabaseService';
 
 export interface SyncStatus {
   connected: boolean;
-  sheetsConfigured: boolean; // Maps to Supabase configured (tables created and credential set)
-  missingSheets: string[]; // Maps to missing tables in Supabase
+  sheetsConfigured: boolean; // Indica si las tablas de Supabase están listas y configuradas
+  missingSheets: string[]; // Lista de tablas faltantes en Supabase
   loading: boolean;
   error?: string;
   dbType: 'Supabase' | 'None';
 }
+
 import { 
   LayoutDashboard, 
   ShoppingCart, 
@@ -28,16 +29,15 @@ import {
   Loader2, 
   X, 
   Copy, 
-  ExternalLink,
   RefreshCw,
   User
 } from 'lucide-react';
 
 const App: React.FC = () => {
-  // --- Persistent State ---
+  // --- Estados Persistentes (Caché local fallback) ---
   const [rate, setRate] = useState<number>(() => {
     const saved = localStorage.getItem('venstore_rate');
-    return saved ? parseFloat(saved) : 36.5; // Default fallback
+    return saved ? parseFloat(saved) : 36.5; // Tasa por defecto
   });
 
   const [inventory, setInventory] = useState<Product[]>(() => {
@@ -51,7 +51,7 @@ const App: React.FC = () => {
     try {
       const parsed: Sale[] = JSON.parse(saved);
       const oneYearAgo = Date.now() - 365 * 24 * 60 * 60 * 1000;
-      return parsed.filter(s => s.timestamp >= oneYearAgo);
+      return parsed.filter(s => s.timestamp >= oneYearAgo); // Retención de 1 año
     } catch {
       return [];
     }
@@ -61,14 +61,14 @@ const App: React.FC = () => {
 
   const [criticalThreshold, setCriticalThreshold] = useState<number>(() => {
     const saved = localStorage.getItem('venstore_critical_threshold');
-    return saved ? parseInt(saved, 10) : 5; // Default fallback
+    return saved ? parseInt(saved, 10) : 5; // Stock crítico por defecto
   });
 
   const criticalProducts = useMemo(() => {
     return inventory.filter(p => p.stock <= criticalThreshold);
   }, [inventory, criticalThreshold]);
 
-  // --- Database Sync States (Supabase Only) ---
+  // --- Estados de Sincronización de Base de Datos ---
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({
     connected: false,
     sheetsConfigured: false,
@@ -79,7 +79,7 @@ const App: React.FC = () => {
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [backgroundSyncing, setBackgroundSyncing] = useState(false);
 
-  // Refs to avoid stale closures in background sync callbacks
+  // Referencias para evitar clausuras obsoletas (stale closures) en callbacks asíncronos
   const inventoryRef = React.useRef(inventory);
   const salesRef = React.useRef(sales);
   const rateRef = React.useRef(rate);
@@ -101,7 +101,7 @@ const App: React.FC = () => {
     criticalThresholdRef.current = criticalThreshold;
   }, [criticalThreshold]);
 
-  // States for manual config inputs in the modal
+  // Estados para configuración manual de Supabase
   const [dbConfigUrl, setDbConfigUrl] = useState(() => supabaseService.getCredentials().url);
   const [dbConfigKey, setDbConfigKey] = useState(() => supabaseService.getCredentials().anonKey);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -109,6 +109,7 @@ const App: React.FC = () => {
   const [rlsErrorState, setRlsErrorState] = useState<{ tableName: string; errorMsg: string } | null>(null);
 
   useEffect(() => {
+    // Escuchar errores RLS (Row Level Security) de Supabase
     supabaseService.setRlsErrorListener((tableName, errorMsg) => {
       setRlsErrorState({ tableName, errorMsg });
     });
@@ -121,7 +122,7 @@ const App: React.FC = () => {
     syncWithDatabase();
   };
 
-  // --- Effects for Local Persistence (Fallback/Cache) ---
+  // --- Guardar en LocalStorage cada vez que cambien los estados ---
   useEffect(() => {
     localStorage.setItem('venstore_rate', rate.toString());
   }, [rate]);
@@ -138,7 +139,7 @@ const App: React.FC = () => {
     localStorage.setItem('venstore_critical_threshold', criticalThreshold.toString());
   }, [criticalThreshold]);
 
-  // --- Offline Sync Queue Helpers ---
+  // --- Helpers de la cola de sincronización Offline ---
   const getPendingQueue = () => {
     try {
       return {
@@ -165,10 +166,11 @@ const App: React.FC = () => {
     else localStorage.removeItem('pending_threshold');
   };
 
+  // Mezcla datos locales pendientes con lo que viene de la nube
   const mergeDbAndLocalQueue = (dbRate: number, dbInventory: Product[], dbSales: Sale[], dbThreshold: number) => {
     const queue = getPendingQueue();
     
-    // 1. Process sales: merge dbSales with queue.sales, and exclude queue.saleDeletions
+    // 1. Unificar ventas: excluir las eliminadas localmente, actualizar y agregar las nuevas pendientes
     let mergedSales = [...dbSales];
     if (queue.saleDeletions.length > 0) {
       mergedSales = mergedSales.filter(s => !queue.saleDeletions.includes(s.id));
@@ -182,7 +184,7 @@ const App: React.FC = () => {
       }
     });
 
-    // 2. Process products: merge dbInventory with queue.products, and exclude queue.productDeletions
+    // 2. Unificar inventario: excluir los eliminados localmente y actualizar los modificados
     let mergedInventory = [...dbInventory];
     if (queue.productDeletions.length > 0) {
       mergedInventory = mergedInventory.filter(p => !queue.productDeletions.includes(p.id));
@@ -207,6 +209,7 @@ const App: React.FC = () => {
     };
   };
 
+  // Sube todos los cambios pendientes acumulados localmente a Supabase
   const processSyncQueue = async (): Promise<boolean> => {
     if (!supabaseService.isEnabled()) return false;
 
@@ -217,7 +220,7 @@ const App: React.FC = () => {
       const queue = getPendingQueue();
       let queueModified = false;
 
-      // 1. Sync rate
+      // 1. Sincronizar tasa de cambio
       if (queue.rate !== null) {
         const ok = await supabaseService.saveExchangeRate(queue.rate);
         if (ok) {
@@ -226,7 +229,7 @@ const App: React.FC = () => {
         }
       }
 
-      // 2. Sync threshold
+      // 2. Sincronizar stock crítico
       if (queue.threshold !== null) {
         const ok = await supabaseService.saveCriticalThreshold(queue.threshold);
         if (ok) {
@@ -235,7 +238,7 @@ const App: React.FC = () => {
         }
       }
 
-      // 3. Sync product deletions
+      // 3. Sincronizar eliminaciones de productos
       if (queue.productDeletions.length > 0) {
         const remaining: string[] = [];
         for (const id of queue.productDeletions) {
@@ -248,7 +251,7 @@ const App: React.FC = () => {
         }
       }
 
-      // 4. Sync product additions/updates
+      // 4. Sincronizar productos nuevos/actualizados
       if (queue.products.length > 0) {
         const remaining: Product[] = [];
         for (const prod of queue.products) {
@@ -261,7 +264,7 @@ const App: React.FC = () => {
         }
       }
 
-      // 5. Sync sale deletions
+      // 5. Sincronizar eliminaciones de ventas
       if (queue.saleDeletions.length > 0) {
         const remaining: string[] = [];
         for (const id of queue.saleDeletions) {
@@ -274,11 +277,10 @@ const App: React.FC = () => {
         }
       }
 
-      // 6. Sync sales
+      // 6. Sincronizar ventas y abonos
       if (queue.sales.length > 0) {
         const remaining: Sale[] = [];
         for (const sale of queue.sales) {
-          // Pass current state inventory to update stock correctly in Supabase
           const ok = await supabaseService.saveSale(sale, inventoryRef.current);
           if (!ok) remaining.push(sale);
         }
@@ -302,11 +304,12 @@ const App: React.FC = () => {
 
       return allDone;
     } catch (err) {
-      console.error('Error handling sync queue:', err);
+      console.error('Error al procesar la cola de sincronización:', err);
       return false;
     }
   };
 
+  // Dispara la sincronización en segundo plano con pequeña pausa para permitir re-renders
   const triggerBackgroundSync = () => {
     if (backgroundSyncing) return;
     setBackgroundSyncing(true);
@@ -314,7 +317,7 @@ const App: React.FC = () => {
       try {
         const allDone = await processSyncQueue();
         if (allDone) {
-          // If queue is clean, fetch fresh state from database
+          // Si todo se subió correctamente, traemos el estado fresco consolidado desde la nube
           const dbRate = await supabaseService.fetchExchangeRate(rateRef.current);
           const dbInventory = await supabaseService.fetchInventory();
           const dbSales = await supabaseService.fetchSales();
@@ -333,8 +336,7 @@ const App: React.FC = () => {
             dbType: 'Supabase'
           });
         } else {
-          // There is still pending stuff or we are offline
-          // Let's try to fetch if we can reach Supabase, and merge with current pending local queue changes
+          // Hubo fallos de red o de permisos (RLS). Mantenemos estado local y advertimos
           try {
             const dbRate = await supabaseService.fetchExchangeRate(rateRef.current);
             const dbInventory = await supabaseService.fetchInventory();
@@ -347,26 +349,26 @@ const App: React.FC = () => {
             setSales(merged.sales);
             setCriticalThreshold(merged.threshold);
           } catch (e) {
-            console.warn('Could not fetch state from database while offline inside triggerBackgroundSync:', e);
+            console.warn('Sincronización en segundo plano trabajando sin conexión:', e);
           }
 
           setSyncStatus(prev => ({
             ...prev,
-            connected: false, // Mark connected as false since background sync couldn't upload everything (offline or network fail)
+            connected: false,
             sheetsConfigured: true,
             loading: false,
             error: 'Hay transacciones guardadas localmente pendientes de sincronizar.'
           }));
         }
       } catch (err) {
-        console.warn('Background sync failed to refresh state:', err);
+        console.warn('La sincronización asíncrona falló:', err);
       } finally {
         setBackgroundSyncing(false);
       }
     }, 100);
   };
 
-  // --- Initialize Sync on Startup ---
+  // --- Sincronizar al iniciar o al hacer clic manual ---
   const syncWithDatabase = async () => {
     setRlsErrorState(null);
     setSyncStatus(prev => ({ ...prev, loading: true, error: undefined }));
@@ -374,16 +376,16 @@ const App: React.FC = () => {
       if (supabaseService.isEnabled()) {
         const conn = await supabaseService.checkConnection();
         if (conn.success) {
-          // 1. Process any pending queue first to avoid overwriting newer local data with older database data
+          // 1. Sincronizar cola local pendiente primero
           const allProcessed = await processSyncQueue();
           
-          // 2. Fetch fresh consolidated state
+          // 2. Traer el estado fresco de Supabase
           const dbRate = await supabaseService.fetchExchangeRate(rate);
           const dbInventory = await supabaseService.fetchInventory();
           const dbSales = await supabaseService.fetchSales();
           const dbThreshold = await supabaseService.fetchCriticalThreshold(criticalThreshold);
 
-          // 3. Merge database state with current pending local queue changes
+          // 3. Unificar base de datos con cualquier cambio local residual
           const merged = mergeDbAndLocalQueue(dbRate, dbInventory, dbSales, dbThreshold);
 
           setRate(merged.rate);
@@ -397,26 +399,26 @@ const App: React.FC = () => {
             missingSheets: [],
             loading: false,
             dbType: 'Supabase',
-            error: allProcessed ? undefined : 'Hay transacciones locales guardadas que no se han podido sincronizar con Supabase por políticas RLS o error de red.'
+            error: allProcessed ? undefined : 'Hay transacciones pendientes que no se pudieron sincronizar por políticas RLS o error de red.'
           });
         } else if (conn.isOffline) {
-          // Network connection issue / Offline Mode. 
-          // Do NOT overwrite current states or localstorage cache with default/empty, just keep local state and show offline pill.
+          // Modo sin conexión. No sobreescribir datos locales con vacíos, simplemente activar el "Modo Local"
           setSyncStatus({
-            connected: false, // Mark connected as false to enable "Modo Local" reconect button
-            sheetsConfigured: true, // Keep sheetsConfigured true so we don't spam the "missing tables" yellow warning banner
+            connected: false,
+            sheetsConfigured: true,
             missingSheets: [],
             loading: false,
             error: 'Trabajando sin conexión (Modo Offline). Los datos se guardan en el navegador y se sincronizarán al recuperar internet.',
             dbType: 'Supabase'
           });
         } else {
+          // Tablas incompletas o error en la base de datos
           setSyncStatus({
             connected: true,
             sheetsConfigured: false,
             missingSheets: conn.missingTables,
             loading: false,
-            error: conn.error || 'Tablas requeridas incompletas en Supabase',
+            error: conn.error || 'Estructura de tablas incompleta en Supabase',
             dbType: 'Supabase'
           });
         }
@@ -436,7 +438,7 @@ const App: React.FC = () => {
         sheetsConfigured: false,
         missingSheets: [],
         loading: false,
-        error: err?.message || 'Fallo de conexión a la base de datos',
+        error: err?.message || 'Fallo al conectar con Supabase',
         dbType: 'Supabase'
       });
     }
@@ -446,18 +448,15 @@ const App: React.FC = () => {
     syncWithDatabase();
   }, []);
 
-  // --- Mutation Handlers with Real-Time Dynamic BG Syncing ---
+  // --- Manejadores de Operaciones (Mutaciones con Sync dinámico automático) ---
 
   const handleAddProduct = async (product: Product) => {
-    // 1. Pessimistic state update in React UI for absolute immediate usability
     setInventory(prev => [...prev, product]);
 
-    // 2. Queue for background sync
     const queue = getPendingQueue();
     queue.products = [...queue.products.filter(p => p.id !== product.id), product];
     savePendingQueue(queue);
 
-    // 3. Trigger sync
     triggerBackgroundSync();
   };
 
@@ -504,6 +503,7 @@ const App: React.FC = () => {
     triggerBackgroundSync();
   };
 
+  // Registra ventas normales, créditos y abonos/liquidaciones
   const handleProcessSale = async (saleOrSales: Sale | Sale[], updatedInventory: Product[]) => {
     const salesList = Array.isArray(saleOrSales) ? saleOrSales : [saleOrSales];
     const oneYearAgo = Date.now() - 365 * 24 * 60 * 60 * 1000;
@@ -512,12 +512,12 @@ const App: React.FC = () => {
 
     const queue = getPendingQueue();
     
-    // Add sales to queue
+    // Agregar ventas a la cola
     for (const sale of salesList) {
       queue.sales = [...queue.sales.filter(s => s.id !== sale.id), sale];
     }
 
-    // Add updated products in this sale to product queue to synchronize stock in Supabase
+    // Agregar stocks de productos involucrados en la venta a la cola para actualizar en Supabase
     for (const sale of salesList) {
       for (const item of sale.items) {
         if (!item.isManual && item.productId) {
@@ -533,11 +533,12 @@ const App: React.FC = () => {
     triggerBackgroundSync();
   };
 
+  // Elimina una venta (restando o devolviendo stocks automáticamente si aplica)
   const handleDeleteSale = async (saleId: string) => {
     const saleToDelete = sales.find(s => s.id === saleId);
     if (!saleToDelete) return;
 
-    // Calculate restored inventory
+    // Calcular inventario restaurado
     const updatedInventory = [...inventory];
     if (saleToDelete.items && Array.isArray(saleToDelete.items)) {
       saleToDelete.items.forEach(item => {
@@ -553,19 +554,17 @@ const App: React.FC = () => {
       });
     }
 
-    // Optimistically update local states
     setSales(prev => prev.filter(s => s.id !== saleId));
     setInventory(updatedInventory);
 
     const queue = getPendingQueue();
     
-    // Remove from pending sales, add to deletions
     queue.sales = queue.sales.filter(s => s.id !== saleId);
     if (!queue.saleDeletions.includes(saleId)) {
       queue.saleDeletions.push(saleId);
     }
 
-    // Add updated products to queue to update stocks in Supabase
+    // Agregar productos actualizados a la cola
     if (saleToDelete.items && Array.isArray(saleToDelete.items)) {
       for (const item of saleToDelete.items) {
         if (!item.isManual && item.productId) {
@@ -582,7 +581,6 @@ const App: React.FC = () => {
   };
 
   const handleUpdateSale = async (updatedSale: Sale) => {
-    // Optimistically update local state
     setSales(prev => prev.map(s => s.id === updatedSale.id ? updatedSale : s));
 
     const queue = getPendingQueue();
@@ -592,7 +590,7 @@ const App: React.FC = () => {
     triggerBackgroundSync();
   };
 
-  // --- Direct Column Header Copier Helper ---
+  // Helper para copiar texto al portapapeles
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
     alert('¡Copiado al portapapeles! Listo para pegar en el editor SQL de Supabase.');
@@ -617,7 +615,7 @@ const App: React.FC = () => {
     <div className="min-h-screen bg-violet-50/30 text-indigo-950 font-sans">
       <div className="max-w-7xl mx-auto px-4 py-6">
         
-        {/* Header Section */}
+        {/* Encabezado Principal */}
         <header className="mb-6 flex flex-col md:flex-row justify-between items-center bg-white p-6 rounded-2xl border border-violet-100/70 shadow-sm gap-4">
           <div className="text-center md:text-left">
             <h1 className="text-3xl font-black text-indigo-950 tracking-tight">
@@ -628,7 +626,7 @@ const App: React.FC = () => {
             </p>
           </div>
 
-          {/* Sync Status Button Widget */}
+          {/* Widget del Estado de Sincronización */}
           <div className="flex items-center gap-2">
             {syncStatus.loading ? (
               <div className="flex items-center gap-2 bg-blue-50 text-blue-700 px-3 py-1.5 rounded-full text-xs font-semibold border border-blue-100">
@@ -668,7 +666,7 @@ const App: React.FC = () => {
           </div>
         </header>
 
-        {/* Sync Prompt Banner when tabs are missing */}
+        {/* Banner de Advertencia de Estructura de Tablas Faltante */}
         {!syncStatus.loading && syncStatus.connected && !syncStatus.sheetsConfigured && (
           <div className="mb-6 bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-col md:flex-row justify-between items-center gap-3">
             <div className="flex items-center gap-3">
@@ -692,7 +690,7 @@ const App: React.FC = () => {
           </div>
         )}
 
-        {/* RLS Violation Warning Banner */}
+        {/* Banner de Advertencia de Violación de Políticas RLS */}
         {rlsErrorState && (
           <div className="mb-6 bg-rose-50 border border-rose-200 rounded-xl p-5 shadow-sm transition-all duration-300">
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
@@ -740,7 +738,7 @@ ALTER TABLE sales DISABLE ROW LEVEL SECURITY;
           </div>
         )}
 
-        {/* Navigation Bar */}
+        {/* Barra de Navegación */}
         <div className="flex flex-wrap justify-center gap-3 mb-8">
             <NavButton id="RATE" label="Calculadora Tasa" icon={Calculator} active={activeTab === 'RATE'} />
             <NavButton 
@@ -760,7 +758,7 @@ ALTER TABLE sales DISABLE ROW LEVEL SECURITY;
             <NavButton id="AI" label="Asistente IA" icon={BrainCircuit} active={activeTab === 'AI'} />
         </div>
 
-        {/* Dynamic Content */}
+        {/* Contenido Dinámico */}
         <div className="animate-fade-in-up">
             {activeTab === 'RATE' && (
                 <ExchangeRate rate={rate} onUpdateRate={handleUpdateRate} />
@@ -810,12 +808,13 @@ ALTER TABLE sales DISABLE ROW LEVEL SECURITY;
             )}
         </div>
       </div>
-           {/* --- Sync Instructions Modal (Modal / Popup de Configuración) --- */}
+
+      {/* --- Modal de Configuración Supabase --- */}
       {showSyncModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl flex flex-col p-6 animate-fade-in animate-scale">
             
-            {/* Modal Header */}
+            {/* Cabecera del Modal */}
             <div className="flex justify-between items-center mb-4 pb-3 border-b border-slate-100 font-sans">
               <div className="flex items-center gap-2">
                 <Cloud className="w-6 h-6 text-indigo-600" />
@@ -831,9 +830,10 @@ ALTER TABLE sales DISABLE ROW LEVEL SECURITY;
               </button>
             </div>
 
-            {/* Modal Content - Supabase-only */}
+            {/* Contenido del Modal */}
             <div className="flex-1 space-y-4 text-slate-600 text-sm leading-relaxed overflow-y-auto font-sans">
-              {/* Form to enter/override credentials */}
+              
+              {/* Formulario de credenciales */}
               <div className="bg-slate-50 p-4 border border-slate-200 rounded-xl space-y-3">
                 <h4 className="font-bold text-slate-900 text-sm">
                   Credenciales de Conexión Supabase (Nube)
@@ -982,15 +982,7 @@ INSERT INTO config (key, value) VALUES ('exchangeRate', '36.5') ON CONFLICT (key
 -- Desactivar Row Level Security (RLS) para permitir lectura/escritura pública directa:
 ALTER TABLE config DISABLE ROW LEVEL SECURITY;
 ALTER TABLE products DISABLE ROW LEVEL SECURITY;
-ALTER TABLE sales DISABLE ROW LEVEL SECURITY;
-
--- OPTATIVO: O si prefieres mantener RLS activado pero dar acceso completo a 'anon':
--- DROP POLICY IF EXISTS "Permitir todo a anon en config" ON config;
--- CREATE POLICY "Permitir todo a anon en config" ON config FOR ALL TO anon USING (true) WITH CHECK (true);
--- DROP POLICY IF EXISTS "Permitir todo a anon en products" ON products;
--- CREATE POLICY "Permitir todo a anon en products" ON products FOR ALL TO anon USING (true) WITH CHECK (true);
--- DROP POLICY IF EXISTS "Permitir todo a anon en sales" ON sales;
--- CREATE POLICY "Permitir todo a anon en sales" ON sales FOR ALL TO anon USING (true) WITH CHECK (true);`}
+ALTER TABLE sales DISABLE ROW LEVEL SECURITY;`}
                 </pre>
               </div>
               <div className="bg-violet-50 border border-violet-200 p-4 rounded-xl text-xs text-violet-800 space-y-1 bg-opacity-70">
@@ -1002,7 +994,7 @@ ALTER TABLE sales DISABLE ROW LEVEL SECURITY;
               </div>
             </div>
 
-            {/* Modal Actions */}
+            {/* Acciones del Modal */}
             <div className="mt-6 pt-3 border-t border-slate-100 flex gap-3 font-sans">
               <button 
                 onClick={() => {
