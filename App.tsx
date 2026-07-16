@@ -116,6 +116,176 @@ const App: React.FC = () => {
     localStorage.setItem('venstore_critical_threshold', criticalThreshold.toString());
   }, [criticalThreshold]);
 
+  // --- Offline Sync Queue Helpers ---
+  const getPendingQueue = () => {
+    try {
+      return {
+        sales: JSON.parse(localStorage.getItem('pending_sales') || '[]') as Sale[],
+        saleDeletions: JSON.parse(localStorage.getItem('pending_sale_deletions') || '[]') as string[],
+        products: JSON.parse(localStorage.getItem('pending_products') || '[]') as Product[],
+        productDeletions: JSON.parse(localStorage.getItem('pending_product_deletions') || '[]') as string[],
+        rate: localStorage.getItem('pending_rate') ? parseFloat(localStorage.getItem('pending_rate')!) : null,
+        threshold: localStorage.getItem('pending_threshold') ? parseInt(localStorage.getItem('pending_threshold')!, 10) : null,
+      };
+    } catch {
+      return { sales: [], saleDeletions: [], products: [], productDeletions: [], rate: null, threshold: null };
+    }
+  };
+
+  const savePendingQueue = (queue: ReturnType<typeof getPendingQueue>) => {
+    localStorage.setItem('pending_sales', JSON.stringify(queue.sales));
+    localStorage.setItem('pending_sale_deletions', JSON.stringify(queue.saleDeletions));
+    localStorage.setItem('pending_products', JSON.stringify(queue.products));
+    localStorage.setItem('pending_product_deletions', JSON.stringify(queue.productDeletions));
+    if (queue.rate !== null) localStorage.setItem('pending_rate', queue.rate.toString());
+    else localStorage.removeItem('pending_rate');
+    if (queue.threshold !== null) localStorage.setItem('pending_threshold', queue.threshold.toString());
+    else localStorage.removeItem('pending_threshold');
+  };
+
+  const processSyncQueue = async (): Promise<boolean> => {
+    if (!supabaseService.isEnabled()) return false;
+
+    try {
+      const conn = await supabaseService.checkConnection();
+      if (!conn.success) return false;
+
+      const queue = getPendingQueue();
+      let queueModified = false;
+
+      // 1. Sync rate
+      if (queue.rate !== null) {
+        const ok = await supabaseService.saveExchangeRate(queue.rate);
+        if (ok) {
+          queue.rate = null;
+          queueModified = true;
+        }
+      }
+
+      // 2. Sync threshold
+      if (queue.threshold !== null) {
+        const ok = await supabaseService.saveCriticalThreshold(queue.threshold);
+        if (ok) {
+          queue.threshold = null;
+          queueModified = true;
+        }
+      }
+
+      // 3. Sync product deletions
+      if (queue.productDeletions.length > 0) {
+        const remaining: string[] = [];
+        for (const id of queue.productDeletions) {
+          const ok = await supabaseService.deleteProduct(id);
+          if (!ok) remaining.push(id);
+        }
+        if (remaining.length !== queue.productDeletions.length) {
+          queue.productDeletions = remaining;
+          queueModified = true;
+        }
+      }
+
+      // 4. Sync product additions/updates
+      if (queue.products.length > 0) {
+        const remaining: Product[] = [];
+        for (const prod of queue.products) {
+          const ok = await supabaseService.saveProduct(prod, false);
+          if (!ok) remaining.push(prod);
+        }
+        if (remaining.length !== queue.products.length) {
+          queue.products = remaining;
+          queueModified = true;
+        }
+      }
+
+      // 5. Sync sale deletions
+      if (queue.saleDeletions.length > 0) {
+        const remaining: string[] = [];
+        for (const id of queue.saleDeletions) {
+          const ok = await supabaseService.deleteSale(id);
+          if (!ok) remaining.push(id);
+        }
+        if (remaining.length !== queue.saleDeletions.length) {
+          queue.saleDeletions = remaining;
+          queueModified = true;
+        }
+      }
+
+      // 6. Sync sales
+      if (queue.sales.length > 0) {
+        const remaining: Sale[] = [];
+        for (const sale of queue.sales) {
+          // Pass current state inventory to update stock correctly in Supabase
+          const ok = await supabaseService.saveSale(sale, inventory);
+          if (!ok) remaining.push(sale);
+        }
+        if (remaining.length !== queue.sales.length) {
+          queue.sales = remaining;
+          queueModified = true;
+        }
+      }
+
+      if (queueModified) {
+        savePendingQueue(queue);
+      }
+
+      const freshQueue = getPendingQueue();
+      const allDone = freshQueue.sales.length === 0 &&
+                      freshQueue.saleDeletions.length === 0 &&
+                      freshQueue.products.length === 0 &&
+                      freshQueue.productDeletions.length === 0 &&
+                      freshQueue.rate === null &&
+                      freshQueue.threshold === null;
+
+      return allDone;
+    } catch (err) {
+      console.error('Error handling sync queue:', err);
+      return false;
+    }
+  };
+
+  const triggerBackgroundSync = () => {
+    if (backgroundSyncing) return;
+    setBackgroundSyncing(true);
+    setTimeout(async () => {
+      try {
+        const allDone = await processSyncQueue();
+        if (allDone) {
+          // If queue is clean, fetch fresh state from database
+          const dbRate = await supabaseService.fetchExchangeRate(rate);
+          const dbInventory = await supabaseService.fetchInventory();
+          const dbSales = await supabaseService.fetchSales();
+          const dbThreshold = await supabaseService.fetchCriticalThreshold(criticalThreshold);
+
+          setRate(dbRate);
+          setInventory(dbInventory);
+          setSales(dbSales);
+          setCriticalThreshold(dbThreshold);
+
+          setSyncStatus({
+            connected: true,
+            sheetsConfigured: true,
+            missingSheets: [],
+            loading: false,
+            dbType: 'Supabase'
+          });
+        } else {
+          // There is still pending stuff or we are offline
+          setSyncStatus(prev => ({
+            ...prev,
+            connected: true,
+            sheetsConfigured: true,
+            loading: false,
+            error: 'Hay transacciones guardadas localmente pendientes de sincronizar.'
+          }));
+        }
+      } catch (err) {
+        console.warn('Background sync failed to refresh state:', err);
+      } finally {
+        setBackgroundSyncing(false);
+      }
+    }, 100);
+  };
+
   // --- Initialize Sync on Startup ---
   const syncWithDatabase = async () => {
     setRlsErrorState(null);
@@ -124,6 +294,10 @@ const App: React.FC = () => {
       if (supabaseService.isEnabled()) {
         const conn = await supabaseService.checkConnection();
         if (conn.success) {
+          // 1. Process any pending queue first to avoid overwriting newer local data with older database data
+          const allProcessed = await processSyncQueue();
+          
+          // 2. Fetch fresh consolidated state
           const dbRate = await supabaseService.fetchExchangeRate(rate);
           const dbInventory = await supabaseService.fetchInventory();
           const dbSales = await supabaseService.fetchSales();
@@ -139,7 +313,8 @@ const App: React.FC = () => {
             sheetsConfigured: true,
             missingSheets: [],
             loading: false,
-            dbType: 'Supabase'
+            dbType: 'Supabase',
+            error: allProcessed ? undefined : 'Hay transacciones locales guardadas que no se han podido sincronizar con Supabase por políticas RLS o error de red.'
           });
         } else {
           setSyncStatus({
@@ -183,57 +358,56 @@ const App: React.FC = () => {
     // 1. Pessimistic state update in React UI for absolute immediate usability
     setInventory(prev => [...prev, product]);
 
-    // 2. Background Sync
-    if (syncStatus.sheetsConfigured) {
-      setBackgroundSyncing(true);
-      const ok = await supabaseService.saveProduct(product, true);
-      setBackgroundSyncing(false);
-      if (!ok) console.warn('Sync failed for product creation');
-    }
+    // 2. Queue for background sync
+    const queue = getPendingQueue();
+    queue.products = [...queue.products.filter(p => p.id !== product.id), product];
+    savePendingQueue(queue);
+
+    // 3. Trigger sync
+    triggerBackgroundSync();
   };
 
   const handleUpdateProduct = async (product: Product) => {
     setInventory(prev => prev.map(p => p.id === product.id ? product : p));
 
-    if (syncStatus.sheetsConfigured) {
-      setBackgroundSyncing(true);
-      const ok = await supabaseService.saveProduct(product, false);
-      setBackgroundSyncing(false);
-      if (!ok) console.warn('Sync failed for product update');
-    }
+    const queue = getPendingQueue();
+    queue.products = [...queue.products.filter(p => p.id !== product.id), product];
+    savePendingQueue(queue);
+
+    triggerBackgroundSync();
   };
 
   const handleDeleteProduct = async (id: string) => {
     setInventory(prev => prev.filter(p => p.id !== id));
 
-    if (syncStatus.sheetsConfigured) {
-      setBackgroundSyncing(true);
-      const ok = await supabaseService.deleteProduct(id);
-      setBackgroundSyncing(false);
-      if (!ok) console.warn('Sync failed for product deletion');
+    const queue = getPendingQueue();
+    queue.products = queue.products.filter(p => p.id !== id);
+    if (!queue.productDeletions.includes(id)) {
+      queue.productDeletions.push(id);
     }
+    savePendingQueue(queue);
+
+    triggerBackgroundSync();
   };
 
   const handleUpdateRate = async (newRate: number) => {
     setRate(newRate);
 
-    if (syncStatus.sheetsConfigured) {
-      setBackgroundSyncing(true);
-      const ok = await supabaseService.saveExchangeRate(newRate);
-      setBackgroundSyncing(false);
-      if (!ok) console.warn('Sync failed for exchange rate update');
-    }
+    const queue = getPendingQueue();
+    queue.rate = newRate;
+    savePendingQueue(queue);
+
+    triggerBackgroundSync();
   };
 
   const handleUpdateCriticalThreshold = async (newThreshold: number) => {
     setCriticalThreshold(newThreshold);
 
-    if (syncStatus.sheetsConfigured) {
-      setBackgroundSyncing(true);
-      const ok = await supabaseService.saveCriticalThreshold(newThreshold);
-      setBackgroundSyncing(false);
-      if (!ok) console.warn('Sync failed for critical threshold update');
-    }
+    const queue = getPendingQueue();
+    queue.threshold = newThreshold;
+    savePendingQueue(queue);
+
+    triggerBackgroundSync();
   };
 
   const handleProcessSale = async (saleOrSales: Sale | Sale[], updatedInventory: Product[]) => {
@@ -242,16 +416,27 @@ const App: React.FC = () => {
     setSales(prev => [...prev.filter(s => s.timestamp >= oneYearAgo), ...salesList]);
     setInventory(updatedInventory);
 
-    if (syncStatus.sheetsConfigured) {
-      setBackgroundSyncing(true);
-      let overallOk = true;
-      for (const sale of salesList) {
-        const ok = await supabaseService.saveSale(sale, updatedInventory);
-        if (!ok) overallOk = false;
-      }
-      setBackgroundSyncing(false);
-      if (!overallOk) console.warn('Sync failed for one or more sales in list');
+    const queue = getPendingQueue();
+    
+    // Add sales to queue
+    for (const sale of salesList) {
+      queue.sales = [...queue.sales.filter(s => s.id !== sale.id), sale];
     }
+
+    // Add updated products in this sale to product queue to synchronize stock in Supabase
+    for (const sale of salesList) {
+      for (const item of sale.items) {
+        if (!item.isManual && item.productId) {
+          const prod = updatedInventory.find(p => p.id === item.productId);
+          if (prod) {
+            queue.products = [...queue.products.filter(p => p.id !== prod.id), prod];
+          }
+        }
+      }
+    }
+
+    savePendingQueue(queue);
+    triggerBackgroundSync();
   };
 
   const handleDeleteSale = async (saleId: string) => {
@@ -278,41 +463,39 @@ const App: React.FC = () => {
     setSales(prev => prev.filter(s => s.id !== saleId));
     setInventory(updatedInventory);
 
-    // Background Sync
-    if (syncStatus.sheetsConfigured) {
-      setBackgroundSyncing(true);
-      
-      // Delete sale from Supabase
-      const okDelete = await supabaseService.deleteSale(saleId);
-      
-      // Update each updated product in Supabase
-      if (saleToDelete.items && Array.isArray(saleToDelete.items)) {
-        for (const item of saleToDelete.items) {
-          if (!item.isManual && item.productId) {
-            const prod = updatedInventory.find(p => p.id === item.productId);
-            if (prod) {
-              await supabaseService.saveProduct(prod, false);
-            }
+    const queue = getPendingQueue();
+    
+    // Remove from pending sales, add to deletions
+    queue.sales = queue.sales.filter(s => s.id !== saleId);
+    if (!queue.saleDeletions.includes(saleId)) {
+      queue.saleDeletions.push(saleId);
+    }
+
+    // Add updated products to queue to update stocks in Supabase
+    if (saleToDelete.items && Array.isArray(saleToDelete.items)) {
+      for (const item of saleToDelete.items) {
+        if (!item.isManual && item.productId) {
+          const prod = updatedInventory.find(p => p.id === item.productId);
+          if (prod) {
+            queue.products = [...queue.products.filter(p => p.id !== prod.id), prod];
           }
         }
       }
-      
-      setBackgroundSyncing(false);
-      if (!okDelete) console.warn('Sync failed for sale deletion');
     }
+
+    savePendingQueue(queue);
+    triggerBackgroundSync();
   };
 
   const handleUpdateSale = async (updatedSale: Sale) => {
     // Optimistically update local state
     setSales(prev => prev.map(s => s.id === updatedSale.id ? updatedSale : s));
 
-    // Background Sync
-    if (syncStatus.sheetsConfigured) {
-      setBackgroundSyncing(true);
-      const ok = await supabaseService.updateSale(updatedSale);
-      setBackgroundSyncing(false);
-      if (!ok) console.warn('Sync failed for sale update');
-    }
+    const queue = getPendingQueue();
+    queue.sales = [...queue.sales.filter(s => s.id !== updatedSale.id), updatedSale];
+    savePendingQueue(queue);
+
+    triggerBackgroundSync();
   };
 
   // --- Direct Column Header Copier Helper ---

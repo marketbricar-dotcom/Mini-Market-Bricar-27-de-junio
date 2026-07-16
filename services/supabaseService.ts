@@ -381,7 +381,7 @@ export const supabaseService = {
       const payload = {
         id: sale.id,
         timestamp: sale.timestamp,
-        items: sale.items, // postgreSQL handles JSON types if items is jsonb/json
+        items: JSON.stringify(sale.items), // Stringify items to support both text and jsonb postgres columns
         total_usd: sale.totalUSD,
         total_bsf: sale.totalBsF,
         rate_at_sale: sale.rateAtSale,
@@ -396,10 +396,11 @@ export const supabaseService = {
         .insert(payload);
 
       if (saleError) {
-        console.warn('Failed to insert sale row in Supabase, but will update stocks:', saleError.message);
+        console.error('Failed to insert sale row in Supabase:', saleError.message);
         if (saleError.message.toLowerCase().includes('row-level security') || saleError.message.toLowerCase().includes('rls') || saleError.message.toLowerCase().includes('policy')) {
           rlsErrorListener?.('sales', saleError.message);
         }
+        return false;
       }
 
       // 2. Update stock value for each item in the product list
@@ -492,7 +493,7 @@ export const supabaseService = {
     try {
       const payload = {
         timestamp: sale.timestamp,
-        items: sale.items,
+        items: JSON.stringify(sale.items), // Stringify items to support both text and jsonb columns
         total_usd: sale.totalUSD,
         total_bsf: sale.totalBsF,
         rate_at_sale: sale.rateAtSale,
