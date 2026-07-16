@@ -48,7 +48,7 @@ export const supabaseService = {
   /**
    * Check connection by querying the config table.
    */
-  async checkConnection(): Promise<{ success: boolean; missingTables: string[]; error?: string }> {
+  async checkConnection(): Promise<{ success: boolean; missingTables: string[]; error?: string; isOffline?: boolean }> {
     if (!supabase) {
       return {
         success: false,
@@ -58,26 +58,58 @@ export const supabaseService = {
     }
 
     const missing: string[] = [];
+    let networkError = false;
+    let errorMsg = '';
+    
+    const isNetworkError = (msg: string) => {
+      const lower = msg.toLowerCase();
+      return lower.includes('fetch') || lower.includes('network') || lower.includes('cors') || lower.includes('failed to fetch') || lower.includes('load failed') || lower.includes('timeout') || lower.includes('failed to connect');
+    };
+
     try {
       // 1. Test config
       const { error: confError } = await supabase.from('config').select('key').limit(1);
       if (confError) {
         console.warn('Error reading config table:', confError.message);
-        missing.push('config');
+        if (isNetworkError(confError.message)) {
+          networkError = true;
+          errorMsg = confError.message;
+        } else {
+          missing.push('config');
+        }
       }
 
       // 2. Test products
       const { error: prodError } = await supabase.from('products').select('id').limit(1);
       if (prodError) {
         console.warn('Error reading products table:', prodError.message);
-        missing.push('products');
+        if (isNetworkError(prodError.message)) {
+          networkError = true;
+          errorMsg = prodError.message;
+        } else {
+          missing.push('products');
+        }
       }
 
       // 3. Test sales
       const { error: salesError } = await supabase.from('sales').select('id').limit(1);
       if (salesError) {
         console.warn('Error reading sales table:', salesError.message);
-        missing.push('sales');
+        if (isNetworkError(salesError.message)) {
+          networkError = true;
+          errorMsg = salesError.message;
+        } else {
+          missing.push('sales');
+        }
+      }
+
+      if (networkError) {
+        return {
+          success: false,
+          missingTables: [],
+          isOffline: true,
+          error: 'No se pudo conectar a Supabase por un error de red. ¿Tiene conexión a internet?'
+        };
       }
 
       return {
@@ -86,10 +118,13 @@ export const supabaseService = {
         error: missing.length > 0 ? `Tablas faltantes en Supabase: ${missing.join(', ')}. Recuerda crear las tablas correspondientes.` : undefined
       };
     } catch (e: any) {
+      const msg = e?.message || '';
+      const offline = isNetworkError(msg);
       return {
         success: false,
-        missingTables: ['config', 'products', 'sales'],
-        error: e?.message || 'Error al conectar con Supabase.'
+        missingTables: offline ? [] : ['config', 'products', 'sales'],
+        isOffline: offline,
+        error: offline ? 'Sin conexión a internet / Supabase inaccesible.' : (msg || 'Error al conectar con Supabase.')
       };
     }
   },
@@ -390,13 +425,13 @@ export const supabaseService = {
         payment_reference: sale.paymentReference || ''
       };
 
-      // 1. Insert sale record
+      // 1. Upsert sale record (supports both new sales and updating existing ones on unique id conflict)
       const { error: saleError } = await supabase
         .from('sales')
-        .insert(payload);
+        .upsert(payload, { onConflict: 'id' });
 
       if (saleError) {
-        console.error('Failed to insert sale row in Supabase:', saleError.message);
+        console.error('Failed to upsert sale row in Supabase:', saleError.message);
         if (saleError.message.toLowerCase().includes('row-level security') || saleError.message.toLowerCase().includes('rls') || saleError.message.toLowerCase().includes('policy')) {
           rlsErrorListener?.('sales', saleError.message);
         }

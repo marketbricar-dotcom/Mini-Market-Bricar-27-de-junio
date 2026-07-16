@@ -276,8 +276,6 @@ const SalesSystem: React.FC<Props> = ({ inventory, rate, onProcessSale }) => {
         paymentReference: paymentMethod === PaymentMethod.PAGO_MOVIL ? paymentReference : undefined
     };
 
-    onProcessSale(newSale, updatedInventory);
-
     if (hasAbono) {
         const abonoSale: Sale = {
             id: crypto.randomUUID(),
@@ -296,7 +294,9 @@ const SalesSystem: React.FC<Props> = ({ inventory, rate, onProcessSale }) => {
             customerName: customerName,
             paymentReference: initialPaymentRef || `Abono Inicial (Efectivo/Ref)`
         };
-        onProcessSale(abonoSale, updatedInventory);
+        onProcessSale([newSale, abonoSale], updatedInventory);
+    } else {
+        onProcessSale(newSale, updatedInventory);
     }
 
     setCart([]);

@@ -143,6 +143,48 @@ const App: React.FC = () => {
     else localStorage.removeItem('pending_threshold');
   };
 
+  const mergeDbAndLocalQueue = (dbRate: number, dbInventory: Product[], dbSales: Sale[], dbThreshold: number) => {
+    const queue = getPendingQueue();
+    
+    // 1. Process sales: merge dbSales with queue.sales, and exclude queue.saleDeletions
+    let mergedSales = [...dbSales];
+    if (queue.saleDeletions.length > 0) {
+      mergedSales = mergedSales.filter(s => !queue.saleDeletions.includes(s.id));
+    }
+    queue.sales.forEach(qs => {
+      const index = mergedSales.findIndex(s => s.id === qs.id);
+      if (index >= 0) {
+        mergedSales[index] = qs;
+      } else {
+        mergedSales.push(qs);
+      }
+    });
+
+    // 2. Process products: merge dbInventory with queue.products, and exclude queue.productDeletions
+    let mergedInventory = [...dbInventory];
+    if (queue.productDeletions.length > 0) {
+      mergedInventory = mergedInventory.filter(p => !queue.productDeletions.includes(p.id));
+    }
+    queue.products.forEach(qp => {
+      const index = mergedInventory.findIndex(p => p.id === qp.id);
+      if (index >= 0) {
+        mergedInventory[index] = qp;
+      } else {
+        mergedInventory.push(qp);
+      }
+    });
+
+    const finalRate = queue.rate !== null ? queue.rate : dbRate;
+    const finalThreshold = queue.threshold !== null ? queue.threshold : dbThreshold;
+
+    return {
+      rate: finalRate,
+      inventory: mergedInventory,
+      sales: mergedSales,
+      threshold: finalThreshold
+    };
+  };
+
   const processSyncQueue = async (): Promise<boolean> => {
     if (!supabaseService.isEnabled()) return false;
 
@@ -270,9 +312,25 @@ const App: React.FC = () => {
           });
         } else {
           // There is still pending stuff or we are offline
+          // Let's try to fetch if we can reach Supabase, and merge with current pending local queue changes
+          try {
+            const dbRate = await supabaseService.fetchExchangeRate(rate);
+            const dbInventory = await supabaseService.fetchInventory();
+            const dbSales = await supabaseService.fetchSales();
+            const dbThreshold = await supabaseService.fetchCriticalThreshold(criticalThreshold);
+
+            const merged = mergeDbAndLocalQueue(dbRate, dbInventory, dbSales, dbThreshold);
+            setRate(merged.rate);
+            setInventory(merged.inventory);
+            setSales(merged.sales);
+            setCriticalThreshold(merged.threshold);
+          } catch (e) {
+            console.warn('Could not fetch state from database while offline inside triggerBackgroundSync:', e);
+          }
+
           setSyncStatus(prev => ({
             ...prev,
-            connected: true,
+            connected: false, // Mark connected as false since background sync couldn't upload everything (offline or network fail)
             sheetsConfigured: true,
             loading: false,
             error: 'Hay transacciones guardadas localmente pendientes de sincronizar.'
@@ -303,10 +361,13 @@ const App: React.FC = () => {
           const dbSales = await supabaseService.fetchSales();
           const dbThreshold = await supabaseService.fetchCriticalThreshold(criticalThreshold);
 
-          setRate(dbRate);
-          setInventory(dbInventory);
-          setSales(dbSales);
-          setCriticalThreshold(dbThreshold);
+          // 3. Merge database state with current pending local queue changes
+          const merged = mergeDbAndLocalQueue(dbRate, dbInventory, dbSales, dbThreshold);
+
+          setRate(merged.rate);
+          setInventory(merged.inventory);
+          setSales(merged.sales);
+          setCriticalThreshold(merged.threshold);
           
           setSyncStatus({
             connected: true,
@@ -315,6 +376,17 @@ const App: React.FC = () => {
             loading: false,
             dbType: 'Supabase',
             error: allProcessed ? undefined : 'Hay transacciones locales guardadas que no se han podido sincronizar con Supabase por políticas RLS o error de red.'
+          });
+        } else if (conn.isOffline) {
+          // Network connection issue / Offline Mode. 
+          // Do NOT overwrite current states or localstorage cache with default/empty, just keep local state and show offline pill.
+          setSyncStatus({
+            connected: false, // Mark connected as false to enable "Modo Local" reconect button
+            sheetsConfigured: true, // Keep sheetsConfigured true so we don't spam the "missing tables" yellow warning banner
+            missingSheets: [],
+            loading: false,
+            error: 'Trabajando sin conexión (Modo Offline). Los datos se guardan en el navegador y se sincronizarán al recuperar internet.',
+            dbType: 'Supabase'
           });
         } else {
           setSyncStatus({
